@@ -1,0 +1,33 @@
+name: Validate candidate
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy opencv-python-headless scikit-image Pillow
+      - run: python -m compileall scripts && python -m unittest discover -s tests -v
+  release-gate:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - run: test -f model3d/base.glb
+      - run: python scripts/check.py model3d/base.glb
+      - run: npm install --no-save gltf-validator
+      - run: node scripts/validate.cjs model3d/base.glb
+      - run: python scripts/metrics.py photo experiments/candidate
+      - run: echo 'External QA gates not implemented; no release' && exit 1
