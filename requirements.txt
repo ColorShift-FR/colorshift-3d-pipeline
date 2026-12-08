@@ -1,0 +1,8 @@
+numpy
+opencv-python-headless
+scikit-image
+Pillow
+transformers>=4.40,<5
+torch
+torchvision
+lpips

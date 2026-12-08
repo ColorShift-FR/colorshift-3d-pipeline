@@ -1,0 +1,2 @@
+iteration,parameter,bytes,iou_min,ssim_min,inliers_min,dino_min,lpips_max,accepted,status
+setup,,,,,,,,false,No licensed source or Blender available

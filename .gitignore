@@ -1,0 +1,7 @@
+.env
+*.blend1
+__pycache__/
+node_modules/
+source/
+experiments/runs/
+.venv/
