@@ -30,3 +30,5 @@ Voir [VEHICULES.md](VEHICULES.md). DEMARRER demande une identité précise ; IMP
 
 ## IA ColorShift propres
 [GENERATION.md](GENERATION.md) : architectures PyTorch initialisées de zéro, entraînement local avec ENTRAINER.bat et données autorisées, aucun poids génératif tiers. Aucun corpus réel ni checkpoint entraîné fourni à ce stade.
+
+ENTRAINER.bat prépare désormais automatiquement un corpus procédural original et entraîne les deux modèles propres. Voir [GENERATION.md](GENERATION.md). Les véhicules réels restent dépendants d'un corpus autorisé distinct.

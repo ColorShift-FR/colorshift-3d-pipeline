@@ -9,8 +9,14 @@ from cs_models import CSPhoto,CSReconstruction,VERSION,VIEWS,RECON_VIEWS,text_to
 from incidents import record,flush,classify
 ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'cs-weights'
+def active_weights():
+    p=WEIGHTS/'active.json'
+    if not p.is_file():return None
+    folder=(WEIGHTS/json.loads(p.read_text(encoding='utf-8'))['folder']).resolve()
+    if not folder.is_relative_to(WEIGHTS.resolve()) or not folder.is_dir():raise ValueError('Invalid active weights folder')
+    return folder
 def load_own(stage,device):
-    p=WEIGHTS/(stage+'.pt')
+    p=active_weights()/(stage+'.pt')
     c=torch.load(p,map_location='cpu',weights_only=True)
     if c.get('architecture')!=VERSION or c.get('stage')!=stage or c.get('origin')!='COLORSHIFT_RANDOM_INIT':raise ValueError('Invalid ColorShift checkpoint')
     model=(CSPhoto() if stage=='photo' else CSReconstruction())
@@ -26,7 +32,8 @@ def export_glb(path,vertices,faces):
     path.write_bytes(struct.pack('<4sII',b'glTF',2,12+8+len(j)+8+len(blob))+struct.pack('<II',len(j),0x4e4f534a)+j+struct.pack('<II',len(blob),0x004e4942)+blob)
 def main():
     p=argparse.ArgumentParser();p.add_argument('--vehicle',required=True);p.add_argument('--folder',type=Path,required=True);p.add_argument('--seed',type=int,default=42);a=p.parse_args()
-    if not all((WEIGHTS/(s+'.pt')).is_file() for s in ('photo','mesh')):
+    folder=active_weights()
+    if folder is None or not all((folder/(s+'.pt')).is_file() for s in ('photo','mesh')):
         print('IA COLORSHIFT NON ENTRAINEES. Constituer le dataset autorise et lancer ENTRAINER.bat. Aucun moteur externe ne sera charge.',flush=True)
         return 3
     if not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
@@ -35,6 +42,10 @@ def main():
     try:
         model,meta=load_own('photo','cuda');report['identity_seen_in_training']=a.vehicle.strip().casefold() in meta['train_names']
         report['photo_dataset_sha256']=meta['dataset_sha256']
+        report['dataset_origin']=meta.get('dataset_origin','UNKNOWN')
+        if report['dataset_origin']=='COLORSHIFT_SYNTHETIC' and not report['identity_seen_in_training']:
+            print('Ce corpus ne contient que des vehicules fictifs. Identite demandee non apprise ; generation refusee pour eviter une fausse BMW.',flush=True)
+            report['status']='IDENTITY_NOT_LEARNED';return 3
         tokens=text_tokens(a.vehicle)[None].to('cuda');views=[]
         for i,(az,el) in enumerate(VIEWS):
             image=sample_photo(model,tokens,camera_features(az,el)[None].to('cuda'),a.seed+i)[0].cpu()
