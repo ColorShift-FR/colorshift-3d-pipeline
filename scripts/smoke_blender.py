@@ -9,7 +9,10 @@ out=root/'experiments/runs/sedan-smoke';out.mkdir(parents=True,exist_ok=True)
 def blender(src,script,dest,extra=None):
  env={**os.environ,'CS_RESOLUTION':'384','CS_SAMPLES':'8',**(extra or {})}
  cmd=['blender','--disable-autoexec','-b']+([str(src)] if src else [])+['--python-exit-code','1','-P','scripts/'+script,'--',str(dest)]
- subprocess.run(cmd,env=env,check=True)
+ with (out/(script+'.log')).open('w') as log:
+  result=subprocess.run(cmd,env=env,stdout=log,stderr=subprocess.STDOUT)
+ print((out/(script+'.log')).read_text(),flush=True)
+ result.check_returncode()
 source=out/'fixture.blend';prepared=out/'neutral.blend';raw=out/'TEST_ONLY_sedan.glb';ref=out/'reference';cand=out/'candidate'
 blender(None,'make_test_sedan.py',source)
 blender(source,'prepare.py',prepared)

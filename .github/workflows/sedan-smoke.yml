@@ -13,19 +13,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
       - run: sudo apt-get update && sudo apt-get install -y blender
       - run: blender --version && pip install numpy opencv-python-headless scikit-image Pillow
       - run: npm install --no-save gltf-validator
       - run: python scripts/smoke_blender.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: TEST-ONLY-sedan-smoke
           path: |
+            experiments/runs/sedan-smoke/*.log
             experiments/runs/sedan-smoke/report.json
             experiments/runs/sedan-smoke/*.dimensions.json
             experiments/runs/sedan-smoke/TEST_ONLY_sedan.glb

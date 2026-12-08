@@ -1,2 +1,3 @@
 iteration,parameter,bytes,iou_min,ssim_min,inliers_min,dino_min,lpips_max,accepted,status
 setup,,,,,,,,false,No licensed source or Blender available
+smoke-1,fixture_roof,,,,,,,false,REJECTED height 1.450 m vs 1.433 m; before rendering

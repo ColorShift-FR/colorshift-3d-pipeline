@@ -18,7 +18,8 @@ def loft(name,rings,m):
  # x, width, lower z, shoulder z, upper z; eight-point symmetric cross-section
  v=[]
  for x,w,z0,zs,zt in rings:
-  v += [(x,-w*.84,z0),(x,-w,z0+.09),(x,-w,zs),(x,-w*.76,zt),(x,w*.76,zt),(x,w,zs),(x,w,z0+.09),(x,w*.84,z0)]
+  bevel_z=z0+min(.09,max(0.,(zs-z0)*.5))
+  v += [(x,-w*.84,z0),(x,-w,bevel_z),(x,-w,zs),(x,-w*.76,zt),(x,w*.76,zt),(x,w,zs),(x,w,bevel_z),(x,w*.84,z0)]
  n=len(rings);f=[tuple(reversed(range(8))),tuple(range((n-1)*8,n*8))]
  for j in range(n-1):
   for k in range(8):f.append((j*8+k,j*8+(k+1)%8,(j+1)*8+(k+1)%8,(j+1)*8+k))
@@ -60,7 +61,7 @@ for side in [-1,1]:
 for suffix,x,side in [('FL',1.4285,1),('FR',1.4285,-1),('RL',-1.4285,1),('RR',-1.4285,-1)]:
  pivot=bpy.data.objects.new('CS_Wheel_'+suffix,None);s.collection.objects.link(pivot);pivot.location=(x,side*.79,.35)
  def parent(o):
-  world=o.matrix_world.copy();o.parent=pivot;o.matrix_world=world
+  bpy.context.view_layer.update();world=o.matrix_world.copy();o.parent=pivot;o.matrix_world=world;bpy.context.view_layer.update()
  parent(cyl('Tire',(x,side*.79,.35),.35,.28,tire))
  parent(cyl('Rim',(x,side*.938,.35),.25,.012,rim))
  for j in range(10):
