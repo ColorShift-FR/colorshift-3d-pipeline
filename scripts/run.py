@@ -94,8 +94,10 @@ def main():
             blender(prepared,'export.py',raw,{**os.environ,'CS_DECIMATE':str(ratio)})
             run([sys.executable,'scripts/optimize.py',raw,candidate,level]); row['bytes']=candidate.stat().st_size
             run([sys.executable,'scripts/check.py',candidate]); run(['node','scripts/validate.cjs',candidate])
-            blender(prepared,'import_glb.py',candidate)
-            render=work/f'render-{i}'; blender(candidate.with_suffix('.blend'),'render.py',render,{**os.environ,'CS_CAMERAS':str(ref/'cameras.json')})
+            decoded=work/f'decoded-{i}.glb'
+            run([sys.executable,'scripts/optimize.py',candidate,decoded,'--decode'])
+            blender(prepared,'import_glb.py',decoded)
+            render=work/f'render-{i}'; blender(decoded.with_suffix('.blend'),'render.py',render,{**os.environ,'CS_CAMERAS':str(ref/'cameras.json'),'CS_SAMPLES':'128'})
             rows=compare(ref,render,f'metrics-3d-{i}'); v=score(row,rows)+[-row['bytes']]
             if all(r['pass'] for r in rows) and dominates(v,best):
                 best=v; stale=0; row.update(accepted=True,status='CANDIDATE_ONLY'); shutil.copyfile(candidate,work/'best.glb'); log(row); break

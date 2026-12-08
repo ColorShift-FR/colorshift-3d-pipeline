@@ -2,6 +2,7 @@
 import argparse,hashlib,json,os,shutil,subprocess,sys,webbrowser
 from pathlib import Path
 from license_gate import verify
+from incidents import record,flush,classify
 ROOT=Path(__file__).resolve().parents[1]
 FOLDER=ROOT/'source'
 URL='https://sketchfab.com/3d-models/bmw-m3-competition-g80-0550ac4d2a3846b3bb75370eb8ef84c1'
@@ -56,4 +57,7 @@ def main():
     verify(vehicle,FOLDER/'license.json')
     print('Source preparee. Lancer DEMARRER.bat pour produire des candidats. Publication toujours bloquee jusqu aux controles.')
     return 0
-if __name__=='__main__':raise SystemExit(main())
+if __name__=='__main__':
+    try:raise SystemExit(main())
+    except (OSError,ValueError,KeyError,subprocess.SubprocessError) as e:
+        record('prepare',classify(e));flush();raise

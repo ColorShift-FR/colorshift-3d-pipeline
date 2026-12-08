@@ -56,6 +56,9 @@ def main():
             run('validator',['node','scripts/validate.cjs',compressed])
             d=glb_json(compressed)
             if 'EXT_meshopt_compression' not in d.get('extensionsUsed',[]) or not d.get('images') or any(i.get('mimeType')!='image/ktx2' for i in d['images']):raise ValueError('Required compressed extensions missing')
+            decoded=out/'synthetic-decoded.glb'
+            run('decompression',[sys.executable,'scripts/optimize.py',compressed,decoded,'--decode'])
+            run('decoded-validator',['node','scripts/validate.cjs',decoded])
             report.update(compression='VALIDATED_SYNTHETIC',compressed_bytes=compressed.stat().st_size)
         except Exception as e:
             report['compression']='FAILED';print(type(e).__name__);record('optimize',classify(e))

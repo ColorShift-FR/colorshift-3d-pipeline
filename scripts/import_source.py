@@ -9,6 +9,7 @@ bpy.ops.import_scene.gltf(filepath=source)
 s=bpy.context.scene
 objects=[o for o in s.objects if o.type=='MESH' and not o.hide_render]
 if not objects:raise ValueError('No vehicle meshes')
+if any(o.type=='ARMATURE' for o in s.objects) or any(o.animation_data for o in objects):raise ValueError('Rigged or animated source requires manual static preparation')
 def bounds(obs):
     points=[o.matrix_world@Vector(v) for o in obs for v in o.bound_box]
     if not points:raise ValueError('Empty object group')
@@ -38,6 +39,8 @@ rot=Matrix.Rotation(axes[mapping['front_axis']],4,'Z')
 # Detach mesh hierarchy while preserving the original world transforms.
 world={o.name:o.matrix_world.copy() for o in objects}
 for o in objects:o.parent=None;o.matrix_world=rot@world[o.name]
+for o in list(s.objects):
+    if o.type=='EMPTY':bpy.data.objects.remove(o,do_unlink=True)
 bpy.context.view_layer.update()
 lo,hi=bounds(objects)
 factor=4.794/(hi.x-lo.x) if mapping.get('scale_to_length') is True else 1.0
