@@ -5,10 +5,11 @@ from PIL import Image
 import numpy as np
 from metrics import geometric
 root=Path(__file__).resolve().parents[1];os.chdir(root)
-out=root/'experiments/runs/sedan-smoke';out.mkdir(parents=True,exist_ok=True)
+out=Path(os.environ.get('CS_SMOKE_DIR',str(root/'experiments/runs/sedan-smoke'))).resolve();out.mkdir(parents=True,exist_ok=True)
 def blender(src,script,dest,extra=None):
- env={**os.environ,'CS_RESOLUTION':'384','CS_SAMPLES':'8','CS_DENOISE':'0',**(extra or {})}
+ env={**os.environ,'CS_RESOLUTION':os.environ.get('CS_SMOKE_RESOLUTION','384'),'CS_SAMPLES':os.environ.get('CS_SMOKE_SAMPLES','8'),'CS_DENOISE':os.environ.get('CS_DENOISE','0'),**(extra or {})}
  cmd=['blender','--disable-autoexec','-b']+([str(src)] if src else [])+['--python-exit-code','1','-P','scripts/'+script,'--',str(dest)]
+ print('Blender: '+script+' -> '+str(dest),flush=True)
  logpath=out/(script+'.'+Path(dest).name+'.log')
  with logpath.open('w') as log:
   result=subprocess.run(cmd,env=env,stdout=log,stderr=subprocess.STDOUT)

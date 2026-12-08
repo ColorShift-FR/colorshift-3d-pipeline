@@ -12,15 +12,23 @@ def main():
     p=argparse.ArgumentParser(); p.add_argument('--source',default='source/vehicle.blend'); p.add_argument('--license',default='source/license.json'); p.add_argument('--stage',choices=['photo','3d','all'],default='all'); p.add_argument('--reference',help='Accepted photo-stage directory, for --stage 3d'); args=p.parse_args()
     deadline=time.monotonic()+10800
     work=ROOT/'experiments'/'runs'/time.strftime('%Y%m%d-%H%M%S'); work.mkdir(parents=True,exist_ok=False)
+    print('Run directory:',work,flush=True)
+    command_count=0
     def log(row):
-        f=ROOT/'experiments/results.csv'; fresh=not f.exists() or not f.stat().st_size
+        f=work/'results.csv'; fresh=not f.exists() or not f.stat().st_size
         with f.open('a') as h:
             w=csv.DictWriter(h,fieldnames=FIELDS); w.writeheader() if fresh else None; w.writerow(row)
-        with (ROOT/'LOGBOOK.md').open('a') as h: h.write('\n- '+json.dumps(row,ensure_ascii=False)+'\n')
+        with (work/'LOGBOOK.md').open('a') as h: h.write('\n- '+json.dumps(row,ensure_ascii=False)+'\n')
     def run(cmd,env=None):
+        nonlocal command_count
+        command_count+=1
+        print(f'[{command_count}] '+str(cmd[0])+' '+str(cmd[1:4]),flush=True)
         remain=deadline-time.monotonic()
         if remain<=0: raise TimeoutError('3h budget exceeded')
-        return subprocess.run(list(map(str,cmd)),check=True,env=env,timeout=remain,capture_output=True,text=True)
+        result=subprocess.run(list(map(str,cmd)),check=False,env=env,timeout=remain,capture_output=True,text=True,encoding='utf-8',errors='replace')
+        (work/f'command-{command_count:03}.log').write_text(result.stdout+'\n'+result.stderr,encoding='utf-8')
+        result.check_returncode()
+        return result
     def blender(source,script,dest,env=None):
         return run(['blender','--disable-autoexec','-b',source,'--python-exit-code','1','-P','scripts/'+script,'--',dest],env)
     def score(row,rows):
@@ -36,8 +44,9 @@ def main():
         log(row)
     try:
         verify(args.source,args.license)
-        for exe in (('blender',) if args.stage=='photo' else ('blender','gltf-transform','node')):
+        for exe in (('blender',) if args.stage=='photo' else ('blender','node')):
             if not shutil.which(exe): raise RuntimeError('Missing '+exe)
+        if args.stage!='photo': run([sys.executable,'scripts/optimize.py','--check'])
         prepared=work/'neutral.blend'; blender(args.source,'prepare.py',prepared)
         if args.stage!='3d':
             anchor=work/'anchor'; blender(prepared,'render.py',anchor,{**os.environ,'CS_SAMPLES':'128'})
@@ -69,7 +78,7 @@ def main():
         row=dict(iteration=f'3d-{i}',parameter=f'decimate:{ratio};meshopt:{level}',accepted=False); raw=work/f'raw-{i}.glb'; candidate=work/f'candidate-{i}.glb'
         try:
             blender(prepared,'export.py',raw,{**os.environ,'CS_DECIMATE':str(ratio)})
-            run(['bash','scripts/optimize.sh',raw,candidate,level]); row['bytes']=candidate.stat().st_size
+            run([sys.executable,'scripts/optimize.py',raw,candidate,level]); row['bytes']=candidate.stat().st_size
             run([sys.executable,'scripts/check.py',candidate]); run(['node','scripts/validate.cjs',candidate])
             blender(prepared,'import_glb.py',candidate)
             render=work/f'render-{i}'; blender(candidate.with_suffix('.blend'),'render.py',render,{**os.environ,'CS_CAMERAS':str(ref/'cameras.json')})
@@ -78,6 +87,6 @@ def main():
                 best=v; stale=0; row.update(accepted=True,status='CANDIDATE_ONLY'); shutil.copyfile(candidate,work/'best.glb'); log(row); break
             else: stale+=1; row['status']='REJECTED'; log(row)
         except Exception as e: stale+=1; failure(row,e)
-    print('No automatic release: logos, pivots, AO, dimensions of final GLB and real device benchmarks remain external gates.')
+    print('No automatic release: logos, pivots, AO, dimensions of final GLB and real device benchmarks remain external gates.',flush=True)
     return 2
 if __name__=='__main__': raise SystemExit(main())

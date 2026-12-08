@@ -1,0 +1,38 @@
+"""Local foreground worker. No server, auto-push, or remote shell."""
+import argparse,json,os,subprocess,sys,time
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+LOCAL=ROOT/'local'
+def main():
+    p=argparse.ArgumentParser();p.add_argument('mode',choices=['test','production']);a=p.parse_args()
+    os.chdir(ROOT);LOCAL.mkdir(exist_ok=True)
+    lock=LOCAL/'worker.json'
+    # Exclusive creation prevents concurrent launch. A stale lock is handled by the Windows stop script.
+    try:
+        with lock.open('x',encoding='utf-8') as f: json.dump({'pid':os.getpid(),'script':str(Path(__file__).resolve()),'mode':a.mode},f)
+    except FileExistsError: print('Existing worker lock. Use ARRETER.bat before restarting.');return 3
+    started=time.monotonic();stamp=time.strftime('%Y%m%d-%H%M%S')
+    out=ROOT/'experiments'/'runs'/('local-test-'+stamp)
+    summary={'schema':1,'mode':a.mode,'status':'STARTED','release':'BLOCKED'}
+    result=1
+    try:
+        env={**os.environ,'PYTHONUTF8':'1','PYTHONUNBUFFERED':'1'}
+        if a.mode=='test':
+            env['CS_SMOKE_DIR']=str(out)
+            cmd=[sys.executable,'-u','scripts/smoke_blender.py']
+        else:
+            cmd=[sys.executable,'-u','scripts/run.py','--stage','all']
+        print('ColorShift: '+a.mode+' / '+env.get('CS_DEVICE','CPU'),flush=True)
+        result=subprocess.call(cmd,env=env)
+        summary.update(exit_code=result,status='TECHNICAL_TEST_COMPLETED' if a.mode=='test' and result==0 else 'BLOCKED_OR_FAILED')
+        if a.mode=='test' and (out/'report.json').is_file():
+            data=json.loads((out/'report.json').read_text(encoding='utf-8'))
+            for k in ('vehicle','views','bytes_raw','iou_min','edge_ssim_min','inliers_min','dino','lpips','compression'):
+                if k in data:summary[k]=data[k]
+        print('Exit code:',result,flush=True)
+        return result
+    finally:
+        summary['duration_seconds']=round(time.monotonic()-started,2)
+        (LOCAL/'latest.json').write_text(json.dumps(summary,indent=2,allow_nan=False),encoding='utf-8')
+        lock.unlink(missing_ok=True)
+if __name__=='__main__':raise SystemExit(main())
