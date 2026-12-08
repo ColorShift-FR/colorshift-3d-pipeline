@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 from vehicle_profile import load,slug,digest
 from license_gate import verify
+from source_discovery import discover
 ROOT=Path(__file__).resolve().parents[1]
 CATALOG=ROOT/'source'/'vehicles'
 def folder_for(name,root=CATALOG):
@@ -43,7 +44,9 @@ def choose():
             if load(legacy/'profile.json')['name'].casefold()==name.casefold() and ready(legacy):return legacy
         except (ValueError,OSError,KeyError):pass
     folder=create_request(name)
-    print('SOURCE_REQUIRED : aucun modele qualifie pour cette identite. Demande conservee localement.')
+    print('SOURCE_REQUIRED : aucune source preparee pour cette identite. Demande conservee localement.')
+    # Only the vehicle identity is sent to the public provider; no files or results.
+    discover(name,folder)
     print('Pour preparer la source : IMPORTER_VEHICULE.bat, meme nom exact.')
     return None
 def command(folder):

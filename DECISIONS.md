@@ -13,3 +13,5 @@
 - Windows x64, Blender 4.5 LTS, Python 3.11, CUDA 12.8 via PyTorch 2.8, selection OptiX puis CUDA explicite. Aucun acces distant au PC. Pas de push des sources, modeles ou logs bruts. Rapports synthetiques transmis uniquement par ENVOYER_RAPPORT.bat. Les journaux d'execution restent par essai hors Git.
 
 - Remplace le partage de rapport volontaire : uniquement les incidents structures (etape, code allowliste, SHA) dans Issues, sans resultats ni journaux bruts. Git fetch au lancement, merge --ff-only si revision nouvelle ; hors ligne, version locale. Authentification GH CLI locale, pas de jeton dans le depot. Pas de serveur HTTP nouveau.
+
+- Moteur multi-vehicules : profil documente independant (dimensions, essieux, roues, roles), licence liee par SHA256 au profil. Catalogue local et recherche Sketchfab de pistes, pas de substitution ni d'approbation automatique. BMW uniquement reference ; les contrats non routiers et la reconstruction photo-only restent a developper.

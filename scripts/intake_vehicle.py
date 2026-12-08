@@ -2,7 +2,7 @@
 import hashlib,json,os,shutil,subprocess,sys
 from pathlib import Path
 from intake_bmw import ask_file
-from vehicle_profile import load,digest
+from vehicle_profile import load,digest,ROLES
 from vehicle_catalog import create_request,ROOT
 from license_gate import verify
 from incidents import record,flush,classify
@@ -12,12 +12,24 @@ def main():
     if not name:return 2
     folder=create_request(name);profile=folder/'profile.json'
     if not profile.exists():
-        print('Choisir un profil JSON documente. Exemple dans profiles/vehicle-template.json.')
-        src=ask_file('Profil du vehicule',[('JSON','*.json')])
-        if not src:return 2
-        data=load(src)
-        if data['name'].casefold()!=name.casefold():raise ValueError('Profile identity mismatch')
-        shutil.copyfile(src,profile)
+        print('Profil dimensionnel : fournir un JSON existant ou saisir des valeurs documentees.')
+        if input('Creer le profil ici ? [OUI/non] : ').strip().upper()=='OUI':
+            source=input('Source fiable des dimensions (URL ou reference du document) : ').strip()
+            dims={}
+            for key,label in [('length','Longueur'),('width','Largeur hors retroviseurs'),('height','Hauteur'),('wheelbase','Empattement premier/dernier essieu')]:
+                dims[key]=float(input(label+' en metres : ').strip().replace(',','.'))
+            layout=input('Essieux (ex. FL FR;RL RR ou F;R) [FL FR;RL RR] : ').strip() or 'FL FR;RL RR'
+            axles=[x.split() for x in layout.upper().split(';')]
+            roles=input('Roles materiaux presents, separes par des espaces [8 roles standard] : ').strip().split() or list(ROLES)
+            draft=folder/'profile-draft.json'
+            save(draft,dict(schema=1,name=name,dimension_source=source,dimensions_m=dims,wheels=[w for a in axles for w in a],axles=axles,materials=roles))
+            load(draft);draft.replace(profile)
+        else:
+            src=ask_file('Profil du vehicule',[('JSON','*.json')])
+            if not src:return 2
+            data=load(src)
+            if data['name'].casefold()!=name.casefold():raise ValueError('Profile identity mismatch')
+            shutil.copyfile(src,profile)
     data=load(profile)
     if data['name'].casefold()!=name.casefold():raise ValueError('Profile identity mismatch')
     os.environ['CS_PROFILE']=str(profile.resolve())
