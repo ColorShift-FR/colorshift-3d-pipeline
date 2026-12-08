@@ -35,16 +35,8 @@ def choose():
     print('Entrer la marque, le modele, la generation, annee et variante (ou vide pour quitter).')
     name=input('Vehicule : ').strip()
     if not name:return None
-    folder=resolve(name)
-    if folder:return folder
-    # Backward compatibility: already imported G80 in original source folder.
-    legacy=ROOT/'source'
-    if (legacy/'profile.json').exists():
-        try:
-            if load(legacy/'profile.json')['name'].casefold()==name.casefold() and ready(legacy):return legacy
-        except (ValueError,OSError,KeyError):pass
     folder=create_request(name)
-    print('Aucune source preparee : generation IA locale, sans recherche de modele externe.')
+    print('Generation locale par les poids propres ColorShift. Aucune source 3D requise a la demande.')
     return folder
 def command(folder):
     return [sys.executable,'-u','scripts/run.py','--stage','all','--source',str(folder/'vehicle.blend'),'--license',str(folder/'license.json'),'--profile',str(folder/'profile.json')]

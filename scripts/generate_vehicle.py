@@ -39,14 +39,16 @@ def main():
         for i,(az,el) in enumerate(VIEWS):
             image=sample_photo(model,tokens,camera_features(az,el)[None].to('cuda'),a.seed+i)[0].cpu()
             views.append(image)
-            rgba=(image.permute(1,2,0).clamp(0,1).numpy()*255).astype('uint8')
+            # Training uses premultiplied RGBA. PNG requires straight alpha.
+            straight=image.clone()
+            straight[:3]=torch.where(straight[3:4]>1e-4,straight[:3]/straight[3:4].clamp_min(1e-4),torch.zeros_like(straight[:3]))
+            rgba=(straight.permute(1,2,0).clamp(0,1).numpy()*255).astype('uint8')
             Image.fromarray(rgba,'RGBA').save(out/f'{i:02d}.png')
             print(f'ColorShift Photo {i+1}/24',flush=True)
         del model,meta,tokens;gc.collect();torch.cuda.empty_cache()
         model,meta=load_own('mesh','cuda')
         if meta['dataset_sha256']!=report['photo_dataset_sha256']:raise ValueError('Checkpoints trained on different dataset manifests')
         batch=torch.stack([views[i] for i in RECON_VIEWS])
-        batch[:,:3]*=batch[:,3:4]
         with torch.inference_mode():vox=model((batch[None]*2-1).to('cuda')).sigmoid()[0].cpu().numpy()
         np.save(out/'occupancy-probabilities.npy',vox)
         if not vox.min()<.5<vox.max():raise ValueError('No surface at fixed occupancy threshold')

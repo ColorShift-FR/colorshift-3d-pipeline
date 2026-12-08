@@ -1,6 +1,6 @@
 # Moteur multi-vehicules
 Objectif universel : identite exacte (marque, modele, generation, annee, variante), references, reconstruction, optimisation, qualification. Pas de substitution automatique par une BMW.
-- DEMARRER.bat : saisir une identite exacte. Si la source preparee et sa licence liee au profil existent, lancer la production. Sinon creer une demande locale SOURCE_REQUIRED sans fabriquer un resultat.
+- DEMARRER.bat : saisir une identite exacte pour lancer uniquement les IA ColorShift. L'import et la qualification des sources sont des commandes distinctes.
 - IMPORTER_VEHICULE.bat : importer un GLB acquis legalement, avec profil dimensionnel documente, preuve de droits, puis inventaire et mapping a examiner.
 - IMPORTER_BMW.bat : raccourci de regression G80, historique compatible avec le fichier Downloads. Le nom exact de cette fiche est BMW M3 Competition G80 2021.
 - TESTER.bat : test technique synthetique uniquement.
@@ -10,4 +10,4 @@ Le moteur ne reconstruit pas encore la geometrie depuis des photos seules, et ne
 Recherche de sources : une demande inconnue interroge l'API Data v3 publique de Sketchfab et enregistre localement les candidats dont le fournisseur annonce CC BY 3.0/4.0 ou CC0. Les metadonnees absentes et licences non retenues sont exclues. Aucune approbation automatique, pas de garantie de correspondance. Le telechargement officiel requiert une authentification Sketchfab (https://sketchfab.com/developers/download-api/guidelines). La recherche n'est pas encore testee sur un PC connecte au fournisseur. Aucun resultat, source ou requete n'est transmis a GitHub.
 
 ## Generation sans source
-DEMARRER lance uniquement les IA ColorShift entraînées localement. Voir GENERATION.md. Sans poids propres, arrêt explicite ; aucun téléchargement ni recherche de modèle externe en fallback. La recherche facultative et l'import restent des outils de constitution du corpus et de validation, pas des générateurs.
+DEMARRER lance uniquement les IA ColorShift entraînées localement, que le véhicule soit présent ou non dans le catalogue. Voir GENERATION.md. Sans poids propres, arrêt explicite ; aucun téléchargement ni recherche de modèle externe en fallback. La recherche facultative et l'import restent des outils de constitution du corpus et de validation, pas des générateurs.

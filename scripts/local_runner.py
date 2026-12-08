@@ -10,7 +10,7 @@ def main():
     os.chdir(ROOT);LOCAL.mkdir(exist_ok=True)
     folder=choose() if a.mode=='catalog' else ROOT/'source'
     if folder is None:return 2
-    if a.mode=='catalog':a.mode='production' if ready(folder) else 'generation'
+    if a.mode=='catalog':a.mode='generation'
     lock=LOCAL/'worker.json'
     # Exclusive creation prevents concurrent launch. A stale lock is handled by the Windows stop script.
     try:
@@ -38,6 +38,8 @@ def main():
         result=subprocess.call(cmd,env=env)
         if a.mode=='test' and result!=0: record('worker','WORKER_FAILED')
         if a.mode=='production' and result not in (0,2): record('worker','WORKER_FAILED')
+        if a.mode=='generation' and result not in (0,2,3):record('worker','WORKER_FAILED')
+        if a.mode=='train' and result not in (0,2):record('worker','WORKER_FAILED')
         summary.update(exit_code=result,status='TECHNICAL_TEST_COMPLETED' if a.mode=='test' and result==0 else ('TRAINING_DATA_REQUIRED' if a.mode=='train' and result==2 else ('TRAINED_NOT_QUALIFIED' if a.mode=='train' and result==0 else ('TRAINING_REQUIRED' if a.mode=='generation' and result==3 else ('DRAFT_NOT_RELEASED' if a.mode=='generation' and result==2 else ('CANDIDATE_NOT_RELEASED' if a.mode=='production' and result==2 else 'BLOCKED_OR_FAILED'))))))
         if a.mode=='test' and (out/'report.json').is_file():
             data=json.loads((out/'report.json').read_text(encoding='utf-8'))
