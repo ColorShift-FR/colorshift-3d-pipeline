@@ -12,5 +12,14 @@ def verify(source, manifest):
     if digest!=d['sha256']: raise ValueError('Source hash mismatch')
     proof=manifest.parent/d['proof']
     if not proof.is_file() or not proof.stat().st_size: raise ValueError('Missing evidence')
+    if d.get('proof_sha256'):
+        with proof.open('rb') as f:
+            if hashlib.file_digest(f,'sha256').hexdigest()!=d['proof_sha256']:raise ValueError('License proof hash mismatch')
+    if d.get('original_file'):
+        original=manifest.parent/d['original_file']
+        with original.open('rb') as f:
+            if hashlib.file_digest(f,'sha256').hexdigest()!=d.get('original_sha256'):raise ValueError('Original source hash mismatch')
+        with (manifest.parent/'mapping.json').open('rb') as f:
+            if hashlib.file_digest(f,'sha256').hexdigest()!=d.get('mapping_sha256'):raise ValueError('Source mapping hash mismatch')
     return d
 if __name__=='__main__': verify(*sys.argv[1:3]); print('Declared rights and hash verified; not a legal opinion')

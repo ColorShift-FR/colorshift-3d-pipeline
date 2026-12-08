@@ -1,4 +1,4 @@
-param([ValidateSet('start','test','update')][string]$Action='start')
+param([ValidateSet('start','test','update','import','qualify')][string]$Action='start')
 $ErrorActionPreference='Stop'
 $Root=Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $Root

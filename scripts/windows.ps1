@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][ValidateSet('install','start','test','stop','update','report','diagnostic')][string]$Action)
+param([Parameter(Mandatory=$true)][ValidateSet('install','start','test','stop','update','report','diagnostic','import','qualify')][string]$Action)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $Root
@@ -225,6 +225,19 @@ try {
             Require-Idle
             Write-Host 'Aucun resultat envoye. Synchronisation des incidents uniquement.'
             Flush-Incidents
+        }
+        'import' {
+            Require-Idle
+            Configure-Environment
+            & $Py -u (Join-Path $Root 'scripts\intake_bmw.py')
+            exit $LASTEXITCODE
+        }
+        'qualify' {
+            Require-Idle
+            Configure-Environment
+            Flush-Incidents
+            & $Py -u (Join-Path $Root 'scripts\qualification_test.py')
+            exit $LASTEXITCODE
         }
         'diagnostic' {
             $IncidentStage='diagnostic'
