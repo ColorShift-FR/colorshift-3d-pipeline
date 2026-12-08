@@ -1,0 +1,35 @@
+name: Real Blender smoke test (not BMW qualification)
+on:
+  push:
+    paths:
+      - 'scripts/make_test_sedan.py'
+      - 'scripts/smoke_blender.py'
+      - '.github/workflows/sedan-smoke.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: sudo apt-get update && sudo apt-get install -y blender
+      - run: blender --version && pip install numpy opencv-python-headless scikit-image Pillow
+      - run: npm install --no-save gltf-validator
+      - run: python scripts/smoke_blender.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: TEST-ONLY-sedan-smoke
+          path: |
+            experiments/runs/sedan-smoke/report.json
+            experiments/runs/sedan-smoke/*.dimensions.json
+            experiments/runs/sedan-smoke/TEST_ONLY_sedan.glb
+            experiments/runs/sedan-smoke/reference/
+            experiments/runs/sedan-smoke/candidate/
+          retention-days: 7
+          if-no-files-found: warn
