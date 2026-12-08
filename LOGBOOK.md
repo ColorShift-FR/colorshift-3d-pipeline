@@ -16,3 +16,5 @@ V0.3 : tests V0.2 relancés localement, 5/5 réussis. Scripts publiés avec sép
 - Adaptation Windows : Python 3.11 + PyTorch 2.8 CUDA 12.8, Blender 4.5 LTS, OptiX/CUDA, CLI Node local et KTX 4.4.2 verifie. Lancement supervise, arret cible, pull sans fusion forcee et rapport local explicite. CI Windows de syntaxe/tests, installation complete et GPU non executes ici.
 
 - Mise a jour automatique au lancement, synchronisation des dependances si manifeste modifie, file incidents hors Git avec deduplication et tests synthetiques. Ancienne commande rapport conservee mais ne transmet plus les resultats. CI Windows de syntaxe et tests ; authentification, installation et envoi reel a tester sur PC.
+
+- Installation Windows utilisateur : GitHub CLI 2.106.1 installe, auth status non connecte a interrompu le script sous PowerShell. Correctif : traiter le code de sortie sans erreur native terminante, reactiver temporairement les invites GH, proposer auth login --web, poursuivre l'installation locale si auth indisponible. Aucun test d'authentification reel effectue ici.

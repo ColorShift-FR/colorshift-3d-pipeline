@@ -61,13 +61,31 @@ function Enable-Incidents {
     if(!$gh){Install-Winget 'GitHub.cli';$gh=Find-Gh}
     if(!$gh){throw 'GitHub CLI introuvable.'}
     $env:Path=(Split-Path -Parent $gh)+';'+$env:Path
-    & $gh auth status --hostname github.com 2>$null
-    if($LASTEXITCODE -ne 0){
-        Invoke-Checked $gh @('auth','login','--hostname','github.com','--git-protocol','https','--web')
+    # Windows PowerShell 5.1 can turn native stderr into a terminating error
+    # even with 2>$null when ErrorActionPreference is Stop.
+    $previousPreference=$ErrorActionPreference
+    $previousPrompt=$env:GH_PROMPT_DISABLED
+    try {
+        $ErrorActionPreference='Continue'
+        & $gh auth status --hostname github.com *> $null
+        $authExit=$LASTEXITCODE
+        if($authExit -ne 0){
+            Write-Host 'Connexion GitHub requise pour la remontee des incidents.'
+            Remove-Item Env:GH_PROMPT_DISABLED -ErrorAction SilentlyContinue
+            & $gh auth login --hostname github.com --git-protocol https --web --skip-ssh-key
+            $authExit=$LASTEXITCODE
+        }
+        if($authExit -eq 0){
+            & $gh repo view 'ColorShift-FR/colorshift-3d-pipeline' --json nameWithOwner
+            $authExit=$LASTEXITCODE
+        }
+        if($authExit -ne 0){
+            Write-Warning 'GitHub non authentifie ou depot inaccessible. Installation locale poursuivie ; incidents conserves localement.'
+        }
+    } finally {
+        $ErrorActionPreference=$previousPreference
+        $env:GH_PROMPT_DISABLED='1'
     }
-    # Keep Git credential configuration unchanged; clone already established repository access.
-    Invoke-Checked $gh @('repo','view','ColorShift-FR/colorshift-3d-pipeline','--json','nameWithOwner')
-    $env:GH_PROMPT_DISABLED='1'
 }
 function Dependency-Hash {
     $hashes=@('requirements.txt','scripts/dependencies-version.txt') | ForEach-Object {(Get-FileHash -LiteralPath (Join-Path $Root $_) -Algorithm SHA256).Hash}
