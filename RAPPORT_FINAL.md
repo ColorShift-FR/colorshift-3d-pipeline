@@ -1,6 +1,8 @@
-# Rapport V0.2 — non qualifié
+# Rapport V0.3 — prototype publié, non qualifié
 | Mesure | Cible | Résultat réel |
 |---|---|---|
+| Tests V0.2 locaux | réussite | 5/5 |
+| Tests V0.3 | réussite | CI à vérifier |
 | IoU silhouette | ≥ 0,98 | Non mesuré |
 | SSIM contours | ≥ 0,90 | Non mesuré |
 | Inliers SIFT | ≥ 0,85 | Non mesuré |
@@ -13,4 +15,4 @@
 | Chargement | <5 s | Non mesuré |
 | glTF validator | 0 erreur | Non exécuté |
 
-Cinq tests synthétiques réussis localement sur la V0.2. Aucun score véhicule. Blender, source et droits absents lors du développement. Durée de 60 minutes non réalisée. Deux niveaux de compression seulement ; la boucle n'est pas une IA de reconstruction complète. L'import Blender du GLB compressé peut nécessiter un décodeur séparé. Droits, logos, largeur indépendante, AO, retopologie, pivots et performances restent non validés. Aucun asset publié. WordPress intact. Ne jamais présenter le résultat comme identique.
+Code publié sur GitHub ; aucune géométrie source acquise et vérifiée. Blender et GPU indisponibles ici. Durée de 60 minutes non réalisée. Boucles d'essai et sélection codées mais non exécutées sur véhicule. Import Blender du GLB compressé KTX2/Meshopt peut échouer ; prévoir décodage compatible avant rendu indépendant. Les images ancre ne certifient pas l'authenticité du modèle. Droits, logos, largeur indépendante, AO, retopologie, pivots et performances restent non validés. Reconstruction photo-only non implémentée. Aucune publication GLB automatique. WordPress intact. Ne jamais présenter le résultat comme identique.

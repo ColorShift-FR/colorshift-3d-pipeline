@@ -1,8 +1,7 @@
-# colorshift-3d-pipeline
-ColorShift Photo / ColorShift 3D — V0.2. Prototype non qualifié. BMW M3 Competition G80 2021 pré-restylage, aucun modèle réel inclus. Approche : géométrie source conservée, rendu de 24 vues, export et compression, contrôle indépendant du GLB. Pas de génération libre ni de variante. Préparation sémantique manuelle. Publication du modèle bloquée.
-
+# ColorShift — Photo et 3D
+Prototype V0.3 non qualifié. BMW M3 Competition G80 2021 pré-restylage, pas de véhicule réel inclus. Approche géométrie source conservée ; pas de variantes.
 ## Installation
-Python 3.11+, Blender 4.x, Node.js, KTX-Software, Git LFS. GPU recommandé.
+Python 3.11+, Blender 4.x, Node.js, KTX-Software compatible, Git LFS. GPU recommandé pour les métriques. Les versions d'outils de compression et leur compatibilité restent à tester.
 ```sh
 python -m venv .venv
 . .venv/bin/activate
@@ -11,9 +10,12 @@ npm install --no-save gltf-validator
 npm install -g @gltf-transform/cli
 python -m unittest discover -s tests -v
 ```
-Fournir source/vehicle.blend et source/license.json (voir license.example.json), preuve locale et SHA-256. Blender : mètres, Z haut, +X avant, sol Z=0, matériaux CS_* et roues CS_Wheel_*. Préparer pivots, segmentation et AO. Largeur sans rétroviseurs déclarée dans la propriété de scène CS_BodyWidthMeters (contrôle non indépendant).
+Fournir source/vehicle.blend et source/license.json (voir license.example.json), preuve locale et SHA-256. Blender : mètres, Z haut, +X avant, sol Z=0, matériaux CS_* et roues CS_Wheel_* (quatre empties indépendants). Préparer pivots, segmentation et AO. Largeur sans rétroviseurs déclarée dans la propriété de scène CS_BodyWidthMeters (non indépendante).
 ```sh
-python scripts/run.py
+python scripts/run.py --stage photo
+python scripts/run.py --stage 3d --reference experiments/runs/<RUN>/reference
+python scripts/run.py --stage all
 python -m http.server 8000
 ```
-Essais dans experiments/runs/, hors Git. best.glb est une candidature uniquement. Code de sortie 2 : publication bloquée. Le viewer attend model3d/base.glb après qualification. Ne jamais déposer les sources privées ni les secrets.
+Remplacer <RUN> par le dossier retourné par la première commande, sans les chevrons. La commande all enchaîne les deux stages. Les candidats et preuves sont dans experiments/runs/, hors Git. best.glb n'est pas un produit publié. Code de sortie 2 : publication bloquée. Photo : ancre 128 échantillons, 24 vues, recherche d'un rendu conforme. 3D : export direct, compression Meshopt/KTX2 et décimation prudente des grandes surfaces de carrosserie si nécessaire. Mesures indépendantes par vue. Pas de reconstruction photo-only, ni de retopologie complète.
+Le viewer attend model3d/base.glb après qualification. Ne jamais déposer les sources privées ni les secrets. Aucun modèle réel n'a passé les contrôles. Voir RAPPORT_FINAL.md et DECISIONS.md.

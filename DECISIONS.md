@@ -1,10 +1,11 @@
 # Décisions
-- BMW M3 Competition G80 2021 pré-restylage, aucune géométrie approximative inventée.
+- BMW M3 Competition G80 2021 pré-restylage. Pas de géométrie inventée.
 - Géométrie licenciée existante plutôt que reconstruction dégradante. Rendu déterministe, 24 vues, alpha pour silhouette.
-- Export direct plutôt que photogrammétrie si la source est déjà un maillage. Retopologie automatique non livrée.
+- Export direct plutôt que photogrammétrie si la source est déjà un maillage. Décimation de grandes surfaces peintes seulement ; retopologie automatique complète absente.
 - SIFT avec contrôle d'alignement 3 px, minimum 12 correspondances ; DINOv2-small, LPIPS AlexNet. Aucun score absent ne passe.
-- Compression Meshopt sans fusion volontaire de la hiérarchie. Deux niveaux, boucle limitée.
+- Ancre photo à 128 échantillons ; candidat 16–112, mêmes caméras. L'ancre n'est pas une vérité terrain photographique et ne prouve pas l'authenticité BMW.
+- Compression Meshopt sans fusion volontaire de la hiérarchie. Les essais suivants changent le niveau puis le ratio de décimation, un paramètre à la fois. Arrêt au premier candidat conforme ou cinq échecs consécutifs, plafond subprocessus de 3 h. Durée minimale 60 min non réalisée.
 - Licence : manifeste et hash obligatoires, preuve contrôlée par une personne compétente.
 - Publication GLB bloquée tant que logos, pivots, AO, dimensions finales, performances et droits tiers ne sont pas prouvés.
 - Viewer autonome hors WordPress.
-- Dépôt privé créé par le propriétaire ; transfert du code via GitHub après confirmation des permissions.
+- Dépôt privé créé par le propriétaire ; commits via GitHub après confirmation des permissions.

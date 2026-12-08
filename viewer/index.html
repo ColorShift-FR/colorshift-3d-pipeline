@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ColorShift test</title>
+<style>body{margin:0;font:14px system-ui}canvas{display:block}#controls{position:fixed;z-index:1;background:#fff;padding:12px;max-width:95vw;box-sizing:border-box}label{display:inline-block;margin:4px}progress{width:100%}</style>
+<div id="controls"><label>Peinture <input id="paint" type="color" value="#d3d3d3"></label><label>Métal <input id="metal" type="range" min="0" max="1" step=".01" value=".4"></label><label>Rugosité <input id="rough" type="range" min="0" max="1" step=".01" value=".35"></label><label>Vernis <input id="coat" type="range" min="0" max="1" step=".01" value=".6"></label><progress id="progress" max="100"></progress><output id="status">Chargement</output></div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<script type="module">
+import * as T from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {DRACOLoader} from 'three/addons/loaders/DRACOLoader.js';
+import {KTX2Loader} from 'three/addons/loaders/KTX2Loader.js';
+import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+const el=id=>document.getElementById(id);
+const scene=new T.Scene(),camera=new T.PerspectiveCamera(40,innerWidth/innerHeight,.01,100),renderer=new T.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));renderer.setSize(innerWidth,innerHeight);document.body.append(renderer.domElement);
+scene.background=new T.Color(0xdddddd);const pmrem=new T.PMREMGenerator(renderer);const env=new RoomEnvironment();scene.environment=pmrem.fromScene(env).texture;env.dispose();pmrem.dispose();
+camera.position.set(6,3,6);const controls=new OrbitControls(camera,renderer.domElement);controls.target.set(0,.7,0);controls.update();
+const cdn='https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/';
+const loader=new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath(cdn+'draco/')).setKTX2Loader(new KTX2Loader().setTranscoderPath(cdn+'basis/').detectSupport(renderer)).setMeshoptDecoder(MeshoptDecoder);
+const start=performance.now();
+loader.load('../model3d/base.glb',g=>{
+ scene.add(g.scene);const bounds=new T.Box3().setFromObject(g.scene),center=bounds.getCenter(new T.Vector3()),extent=bounds.getSize(new T.Vector3()).length();controls.target.copy(center);camera.position.copy(center).add(new T.Vector3(1,.55,1).normalize().multiplyScalar(extent*1.5));camera.updateProjectionMatrix();controls.update();
+ window.csReplaceWheel=(suffix,replacement)=>{if(!['FL','FR','RL','RR'].includes(suffix)||!replacement?.isObject3D)throw Error('Roue invalide');const pivot=g.scene.getObjectByName('CS_Wheel_'+suffix);if(!pivot||pivot.isMesh)throw Error('Pivot dédié requis');pivot.clear();pivot.add(replacement);};
+ const mats=new Set();g.scene.traverse(o=>{if(o.isMesh)for(const m of [].concat(o.material))if(m.name==='CS_BodyPaint')mats.add(m)});
+ const update=()=>{for(const m of mats){m.color.set(el('paint').value);m.metalness=+el('metal').value;m.roughness=+el('rough').value;m.clearcoat=+el('coat').value}};
+ for(const id of ['paint','metal','rough','coat'])el(id).oninput=update;
+ el('progress').value=100;el('status').value=mats.size===1?'Prêt ('+((performance.now()-start)/1000).toFixed(2)+' s, réseau + décodage)':'Matériau unique absent';
+},e=>{if(e.total){el('progress').value=100*e.loaded/e.total;el('status').value=Math.floor(100*e.loaded/e.total)+' % (téléchargement)';}else{el('progress').removeAttribute('value');el('status').value=e.loaded+' octets';}},e=>{el('progress').value=0;el('status').value='GLB indisponible';console.error(e);});
+let frames=0,last=performance.now();window.csFPS=null;
+window.addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+renderer.setAnimationLoop(()=>{renderer.render(scene,camera);frames++;const now=performance.now();if(now-last>=1000){window.csFPS=frames*1000/(now-last);frames=0;last=now;}});
+</script></html>
