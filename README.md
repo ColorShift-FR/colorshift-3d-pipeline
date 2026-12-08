@@ -27,3 +27,6 @@ Voir [BMW.md](BMW.md). IMPORTER_BMW.bat : acquisition officielle et préparation
 
 ## Tous véhicules
 Voir [VEHICULES.md](VEHICULES.md). DEMARRER demande une identité précise ; IMPORTER_VEHICULE prépare une source locale. Les profils sont distincts et les droits liés au profil SHA256. Un modèle indisponible n'est jamais remplacé par la G80.
+
+## Generation IA sans modele existant
+[GENERATION.md](GENERATION.md) : SDXL puis TripoSR en local, installation a la demande. Les brouillons sont explicitement non qualifies. Les sources authentiques restent le banc de validation, pas un prerequis pour generer un brouillon.

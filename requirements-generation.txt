@@ -1,0 +1,7 @@
+diffusers>=0.32,<1
+accelerate>=1.2,<2
+omegaconf==2.3.0
+einops>=0.7,<1
+trimesh>=4.0,<5
+rembg[cpu]>=2.0.60,<3
+imageio>=2.31,<3

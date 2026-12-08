@@ -44,10 +44,7 @@ def choose():
             if load(legacy/'profile.json')['name'].casefold()==name.casefold() and ready(legacy):return legacy
         except (ValueError,OSError,KeyError):pass
     folder=create_request(name)
-    print('SOURCE_REQUIRED : aucune source preparee pour cette identite. Demande conservee localement.')
-    # Only the vehicle identity is sent to the public provider; no files or results.
-    discover(name,folder)
-    print('Pour preparer la source : IMPORTER_VEHICULE.bat, meme nom exact.')
-    return None
+    print('Aucune source preparee : generation IA locale, sans recherche de modele externe.')
+    return folder
 def command(folder):
     return [sys.executable,'-u','scripts/run.py','--stage','all','--source',str(folder/'vehicle.blend'),'--license',str(folder/'license.json'),'--profile',str(folder/'profile.json')]
