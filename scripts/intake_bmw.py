@@ -21,9 +21,16 @@ def main():
     FOLDER.mkdir(exist_ok=True)
     raw=FOLDER/'original.glb'; provenance=FOLDER/'provenance.json'; mapping=FOLDER/'mapping.json'
     if not raw.exists():
-        webbrowser.open(URL)
-        print('Telecharger le GLB officiel de la BMW G80. Connexion Sketchfab necessaire. Ne pas utiliser un modele NC ou un rip.')
-        selected=ask_file('Choisir le GLB BMW telecharge officiellement',[('GLB','*.glb')])
+        expected=Path.home()/'Downloads'/'bmw_m3_competition_g80.glb'
+        selected=None
+        if expected.is_file():
+            print('BMW detectee dans le dossier Downloads : '+expected.name)
+            if input('Utiliser ce fichier telecharge officiellement depuis la page source ? [OUI/non] : ').strip().upper()=='OUI':
+                selected=str(expected)
+        if not selected:
+            webbrowser.open(URL)
+            print('Choisir le GLB officiel de la BMW G80. Ne pas utiliser un modele NC ou un rip.')
+            selected=ask_file('Choisir le GLB BMW telecharge officiellement',[('GLB','*.glb')])
         if not selected:print('Source non acquise. Aucun test BMW lance.');return 2
         shutil.copyfile(selected,raw)
     if not provenance.exists():

@@ -64,13 +64,13 @@ def main():
         if args.stage!='photo': run([sys.executable,'scripts/optimize.py','--check'])
         prepared=work/'neutral.blend'; blender(args.source,'prepare.py',prepared)
         if args.stage!='3d':
-            anchor=work/'anchor'; blender(prepared,'render.py',anchor,{**os.environ,'CS_SAMPLES':'128'})
+            anchor=work/'anchor'; blender(prepared,'render.py',anchor,{**os.environ,'CS_SAMPLES':'256','CS_RESOLUTION':'1024'})
             ref=None; best=None; stale=0
-            for i,samples in enumerate([16,32,48,64,96,112]):
+            for i,samples in enumerate([64,96,128,192,224,256]):
                 if stale>=5 or time.monotonic()>=deadline: break
                 row=dict(iteration=f'photo-{i}',parameter=f'samples:{samples}',accepted=False); candidate=work/f'photo-{i}'
                 try:
-                    blender(prepared,'render.py',candidate,{**os.environ,'CS_SAMPLES':str(samples),'CS_CAMERAS':str(anchor/'cameras.json')})
+                    blender(prepared,'render.py',candidate,{**os.environ,'CS_SAMPLES':str(samples),'CS_RESOLUTION':'1024','CS_CAMERAS':str(anchor/'cameras.json')})
                     rows=compare(anchor,candidate,f'metrics-photo-{i}'); v=score(row,rows)
                     if all(r['pass'] for r in rows) and dominates(v,best):
                         seal(candidate,args.source,args.license,rows)
@@ -100,7 +100,7 @@ def main():
             decoded=work/f'decoded-{i}.glb'
             run([sys.executable,'scripts/optimize.py',candidate,decoded,'--decode'])
             blender(prepared,'import_glb.py',decoded)
-            render=work/f'render-{i}'; blender(decoded.with_suffix('.blend'),'render.py',render,{**os.environ,'CS_CAMERAS':str(ref/'cameras.json'),'CS_SAMPLES':'128'})
+            render=work/f'render-{i}'; blender(decoded.with_suffix('.blend'),'render.py',render,{**os.environ,'CS_CAMERAS':str(ref/'cameras.json'),'CS_SAMPLES':'256','CS_RESOLUTION':'1024'})
             rows=compare(ref,render,f'metrics-3d-{i}'); v=score(row,rows)+[-row['bytes']]
             if all(r['pass'] for r in rows) and dominates(v,best):
                 best=v; stale=0; row.update(accepted=True,status='CANDIDATE_ONLY'); shutil.copyfile(candidate,work/'best.glb'); log(row); break

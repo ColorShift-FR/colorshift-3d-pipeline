@@ -19,7 +19,7 @@ python scripts/run.py --stage 3d --reference experiments/runs/<RUN>/reference
 python scripts/run.py --stage all
 python -m http.server 8000
 ```
-Remplacer <RUN> par le dossier retourné par la première commande, sans les chevrons. La commande all enchaîne les deux stages. Les candidats et preuves sont dans experiments/runs/, hors Git. best.glb n'est pas un produit publié. Code de sortie 2 : publication bloquée. Photo : ancre 128 échantillons, 24 vues, recherche d'un rendu conforme. 3D : export direct, compression Meshopt/KTX2 et décimation prudente des grandes surfaces de carrosserie si nécessaire. Mesures indépendantes par vue. Pas de reconstruction photo-only, ni de retopologie complète.
+Remplacer <RUN> par le dossier retourné par la première commande, sans les chevrons. La commande all enchaîne les deux stages. Les candidats et preuves sont dans experiments/runs/, hors Git. best.glb n'est pas un produit publié. Code de sortie 2 : publication bloquée. Photo : ancre 256 échantillons à 1024 px, 24 vues, recherche d'un rendu conforme. 3D : export direct, compression Meshopt/KTX2 et décimation prudente des grandes surfaces de carrosserie si nécessaire. Mesures indépendantes par vue. Pas de reconstruction photo-only, ni de retopologie complète.
 Le viewer attend model3d/base.glb après qualification. Ne jamais déposer les sources privées ni les secrets. Aucun modèle réel n'a passé les contrôles. Voir RAPPORT_FINAL.md et DECISIONS.md.
 
 ## BMW réelle
