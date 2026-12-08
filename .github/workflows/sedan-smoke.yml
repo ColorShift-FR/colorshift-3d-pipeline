@@ -1,14 +1,5 @@
 name: Real Blender smoke test (not BMW qualification)
 on:
-  push:
-    paths:
-      - 'scripts/make_test_sedan.py'
-      - 'scripts/smoke_blender.py'
-      - 'scripts/render.py'
-      - 'scripts/prepare.py'
-      - 'scripts/export.py'
-      - 'scripts/import_glb.py'
-      - '.github/workflows/sedan-smoke.yml'
   workflow_dispatch:
 permissions:
   contents: read

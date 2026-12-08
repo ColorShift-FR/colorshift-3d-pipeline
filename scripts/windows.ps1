@@ -65,7 +65,8 @@ function Enable-Incidents {
     if($LASTEXITCODE -ne 0){
         Invoke-Checked $gh @('auth','login','--hostname','github.com','--git-protocol','https','--web')
     }
-    Invoke-Checked $gh @('auth','setup-git')
+    # Keep Git credential configuration unchanged; clone already established repository access.
+    Invoke-Checked $gh @('repo','view','ColorShift-FR/colorshift-3d-pipeline','--json','nameWithOwner')
     $env:GH_PROMPT_DISABLED='1'
 }
 function Dependency-Hash {
