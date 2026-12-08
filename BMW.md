@@ -7,3 +7,5 @@ Source candidate : Sloftm_Carz / SLBofficial, https://sketchfab.com/3d-models/bm
 Les fichiers sont ignorés par Git. Aucune publication automatique. AO séparée, import du GLB compressé, fidélité BMW et performances finales restent à valider. Le modèle Sketchfab n'est pas acquis par le dépôt, ni garanti conforme.
 
 La chaîne de production décode le candidat compressé exact vers un GLB intermédiaire (ktxdecompress ou copy), vérifie l'absence des extensions compressées dans l'intermédiaire puis réimporte celui-ci pour la mesure. Le candidat publié éventuel reste le fichier compressé. Ce chemin n'est pas encore validé sur un vrai modèle BMW. QUALIFIER teste aussi la décompression de la texture synthétique.
+
+QUALIFIER essaie les rendus existants puis 128 et 256 échantillons, et 1024 px si nécessaire, sans modifier les seuils. Les erreurs glTF sont transmises uniquement sous forme de codes officiels autorisés. La compression teste Meshopt puis Draco, chacun avec KTX2, validation stricte et décompression. Les essais ne qualifient toujours pas une BMW réelle.

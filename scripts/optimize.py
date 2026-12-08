@@ -28,7 +28,7 @@ def decode(src,dst):
         raise ValueError('Compressed payload not decoded; cannot use for Blender QA')
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('input',nargs='?');p.add_argument('output',nargs='?');p.add_argument('level',nargs='?',default='medium',choices=['medium','high']);p.add_argument('--check',action='store_true');p.add_argument('--decode',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('input',nargs='?');p.add_argument('output',nargs='?');p.add_argument('level',nargs='?',default='medium',choices=['medium','high']);p.add_argument('--check',action='store_true');p.add_argument('--decode',action='store_true');p.add_argument('--codec',choices=['meshopt','draco'],default='meshopt');a=p.parse_args()
     command=cli()
     if a.check:
         subprocess.run(command+['--version'],check=True);return
@@ -38,6 +38,7 @@ def main():
         decode(inp,out);return
     with tempfile.TemporaryDirectory(prefix='colorshift-') as tmp:
         r=str(Path(tmp)/'resized.glb');k=str(Path(tmp)/'ktx.glb')
-        for args in [['resize',inp,r,'--width','2048','--height','2048'],['uastc',r,k],['meshopt',k,out,'--level',a.level]]:
+        codec_args=['meshopt',k,out,'--level',a.level] if a.codec=='meshopt' else ['draco',k,out]
+        for args in [['resize',inp,r,'--width','2048','--height','2048'],['uastc',r,k],codec_args]:
             subprocess.run(command+args,check=True)
 if __name__=='__main__':main()

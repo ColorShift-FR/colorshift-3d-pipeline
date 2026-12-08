@@ -3,7 +3,7 @@ import argparse,csv,json,os,subprocess,sys,time,shutil
 from pathlib import Path
 from license_gate import verify
 from reference_gate import seal,verify_reference
-from incidents import record,classify
+from incidents import record,classify,validator_codes
 ROOT=Path(__file__).resolve().parents[1]
 FIELDS=['iteration','parameter','bytes','iou_min','ssim_min','inliers_min','dino_min','lpips_max','accepted','status']
 def dominates(a,b):
@@ -35,7 +35,10 @@ def main():
         if remain<=0: raise TimeoutError('3h budget exceeded')
         result=subprocess.run(list(map(str,cmd)),check=False,env=env,timeout=remain,capture_output=True,text=True,encoding='utf-8',errors='replace')
         (work/f'command-{command_count:03}.log').write_text(result.stdout+'\n'+result.stderr,encoding='utf-8')
-        if result.returncode!=0: incident(classify(result.stdout+'\n'+result.stderr))
+        if result.returncode!=0:
+            if any(Path(str(x)).name=='validate.cjs' for x in cmd):
+                for code in validator_codes(result.stdout):incident(code)
+            else:incident(classify(result.stdout+'\n'+result.stderr))
         result.check_returncode()
         return result
     def blender(source,script,dest,env=None):
@@ -87,12 +90,12 @@ def main():
     except Exception as e:
         failure(dict(iteration='setup',accepted=False),e); return 1
     best=None; stale=0
-    for i,(ratio,level) in enumerate([(1,'medium'),(1,'high'),(.9,'high'),(.8,'high'),(.7,'high'),(.6,'high')]):
+    for i,(ratio,level,codec) in enumerate([(1,'medium','meshopt'),(1,'high','meshopt'),(1,'high','draco'),(.9,'high','draco'),(.8,'high','draco'),(.7,'high','draco')]):
         if stale>=5 or time.monotonic()>=deadline: break
-        row=dict(iteration=f'3d-{i}',parameter=f'decimate:{ratio};meshopt:{level}',accepted=False); raw=work/f'raw-{i}.glb'; candidate=work/f'candidate-{i}.glb'
+        row=dict(iteration=f'3d-{i}',parameter=f'decimate:{ratio};{codec}:{level}',accepted=False); raw=work/f'raw-{i}.glb'; candidate=work/f'candidate-{i}.glb'
         try:
             blender(prepared,'export.py',raw,{**os.environ,'CS_DECIMATE':str(ratio)})
-            run([sys.executable,'scripts/optimize.py',raw,candidate,level]); row['bytes']=candidate.stat().st_size
+            run([sys.executable,'scripts/optimize.py',raw,candidate,level,'--codec',codec]); row['bytes']=candidate.stat().st_size
             run([sys.executable,'scripts/check.py',candidate]); run(['node','scripts/validate.cjs',candidate])
             decoded=work/f'decoded-{i}.glb'
             run([sys.executable,'scripts/optimize.py',candidate,decoded,'--decode'])
