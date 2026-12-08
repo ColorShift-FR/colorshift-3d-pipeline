@@ -7,11 +7,12 @@ from metrics import geometric
 root=Path(__file__).resolve().parents[1];os.chdir(root)
 out=root/'experiments/runs/sedan-smoke';out.mkdir(parents=True,exist_ok=True)
 def blender(src,script,dest,extra=None):
- env={**os.environ,'CS_RESOLUTION':'384','CS_SAMPLES':'8',**(extra or {})}
+ env={**os.environ,'CS_RESOLUTION':'384','CS_SAMPLES':'8','CS_DENOISE':'0',**(extra or {})}
  cmd=['blender','--disable-autoexec','-b']+([str(src)] if src else [])+['--python-exit-code','1','-P','scripts/'+script,'--',str(dest)]
- with (out/(script+'.log')).open('w') as log:
+ logpath=out/(script+'.'+Path(dest).name+'.log')
+ with logpath.open('w') as log:
   result=subprocess.run(cmd,env=env,stdout=log,stderr=subprocess.STDOUT)
- print((out/(script+'.log')).read_text(),flush=True)
+ print('\n'.join(logpath.read_text().splitlines()[-30:]),flush=True)
  result.check_returncode()
 source=out/'fixture.blend';prepared=out/'neutral.blend';raw=out/'TEST_ONLY_sedan.glb';ref=out/'reference';cand=out/'candidate'
 blender(None,'make_test_sedan.py',source)

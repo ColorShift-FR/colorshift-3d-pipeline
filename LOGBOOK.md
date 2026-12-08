@@ -7,3 +7,5 @@ V0.3 : tests V0.2 relancés localement, 5/5 réussis. Scripts publiés avec sép
 - Actions 48171221790 et 48171430471 : succès ; 6/6 tests dans le second journal ; release-gate ignoré (push, pas de véhicule). Ajout d'un verrou de provenance et de trois tests synthétiques, exécution Blender désactivant les scripts intégrés.
 
 - Test Blender 48172599966 : Blender 4.0.2 a créé fixture.blend ; prepare.py a rejeté hauteur 1.450 m vs 1.433 m (écart 1,186 %), aucun rendu. Cause identifiée dans le loft du toit : z0+0.09 dépassait le sommet voulu. Correction locale du profil, actualisation des matrices des roues, tolérance ±1 % inchangée. Actions v6 (node24 vérifié dans action.yml), logs Blender inclus même en échec. Nouvel essai lancé par push.
+
+- Test 48173106662 : contrôle dimensionnel franchi, neutral.blend créé. Rendu bloqué par Blender Ubuntu 4.0.2 compilé sans OpenImageDenoiser. Correctif : CS_DENOISE=0 uniquement pour le smoke test, défaut production inchangé. Journaux distincts par destination. Aucun score de fidélité obtenu.
