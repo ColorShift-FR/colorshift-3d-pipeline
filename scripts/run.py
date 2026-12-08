@@ -3,6 +3,7 @@ import argparse,csv,json,os,subprocess,sys,time,shutil
 from pathlib import Path
 from license_gate import verify
 from reference_gate import seal,verify_reference
+from incidents import record,classify
 ROOT=Path(__file__).resolve().parents[1]
 FIELDS=['iteration','parameter','bytes','iou_min','ssim_min','inliers_min','dino_min','lpips_max','accepted','status']
 def dominates(a,b):
@@ -14,19 +15,27 @@ def main():
     work=ROOT/'experiments'/'runs'/time.strftime('%Y%m%d-%H%M%S'); work.mkdir(parents=True,exist_ok=False)
     print('Run directory:',work,flush=True)
     command_count=0
+    stage='startup'
+    def incident(code):
+        if os.environ.get('CS_LOCAL_INCIDENTS')=='1': record(stage,code)
     def log(row):
         f=work/'results.csv'; fresh=not f.exists() or not f.stat().st_size
         with f.open('a') as h:
             w=csv.DictWriter(h,fieldnames=FIELDS); w.writeheader() if fresh else None; w.writerow(row)
         with (work/'LOGBOOK.md').open('a') as h: h.write('\n- '+json.dumps(row,ensure_ascii=False)+'\n')
     def run(cmd,env=None):
-        nonlocal command_count
+        nonlocal command_count,stage
+        lookup={'prepare.py':'prepare','render.py':'photo','export.py':'export','optimize.py':'optimize','check.py':'validate','validate.cjs':'validate','import_glb.py':'import','evaluate_set.py':'metrics'}
+        for part in cmd:
+            name=Path(str(part)).name
+            if name in lookup: stage=lookup[name];break
         command_count+=1
         print(f'[{command_count}] '+str(cmd[0])+' '+str(cmd[1:4]),flush=True)
         remain=deadline-time.monotonic()
         if remain<=0: raise TimeoutError('3h budget exceeded')
         result=subprocess.run(list(map(str,cmd)),check=False,env=env,timeout=remain,capture_output=True,text=True,encoding='utf-8',errors='replace')
         (work/f'command-{command_count:03}.log').write_text(result.stdout+'\n'+result.stderr,encoding='utf-8')
+        if result.returncode!=0: incident(classify(result.stdout+'\n'+result.stderr))
         result.check_returncode()
         return result
     def blender(source,script,dest,env=None):
@@ -41,9 +50,12 @@ def main():
     def failure(row,e):
         row['status']='BLOCKED: '+str(e)
         if isinstance(e,subprocess.CalledProcessError): (work/f'error-{row["iteration"]}.txt').write_text((e.stdout or '')+'\n'+(e.stderr or ''))
+        if not isinstance(e,subprocess.CalledProcessError): incident(classify(e))
         log(row)
     try:
+        stage='license'
         verify(args.source,args.license)
+        stage='startup'
         for exe in (('blender',) if args.stage=='photo' else ('blender','node')):
             if not shutil.which(exe): raise RuntimeError('Missing '+exe)
         if args.stage!='photo': run([sys.executable,'scripts/optimize.py','--check'])
@@ -62,12 +74,14 @@ def main():
                         best=v; ref=candidate; row.update(accepted=True,status='PHOTO_CANDIDATE'); log(row); break
                     stale+=1; row['status']='REJECTED'; log(row)
                 except Exception as e: stale+=1; failure(row,e)
-            if ref is None: raise RuntimeError('No photo candidate met thresholds')
+            if ref is None:
+                stage='photo';incident('QUALITY_GATE_FAILED')
+                raise RuntimeError('No photo candidate met thresholds')
             shutil.copytree(ref,work/'reference'); ref=work/'reference'
         else:
             if not args.reference: raise ValueError('--reference is required')
             ref=Path(args.reference).resolve()
-            verify_reference(ref,args.source,args.license)
+            stage='photo';verify_reference(ref,args.source,args.license)
         if args.stage=='photo':
             print('Photo candidate:',ref); return 0
     except Exception as e:
@@ -87,6 +101,8 @@ def main():
                 best=v; stale=0; row.update(accepted=True,status='CANDIDATE_ONLY'); shutil.copyfile(candidate,work/'best.glb'); log(row); break
             else: stale+=1; row['status']='REJECTED'; log(row)
         except Exception as e: stale+=1; failure(row,e)
+    if best is None:
+        stage='metrics';incident('NO_CANDIDATE');return 1
     print('No automatic release: logos, pivots, AO, dimensions of final GLB and real device benchmarks remain external gates.',flush=True)
     return 2
 if __name__=='__main__': raise SystemExit(main())

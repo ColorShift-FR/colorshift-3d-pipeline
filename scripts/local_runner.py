@@ -1,6 +1,7 @@
-"""Local foreground worker. No server, auto-push, or remote shell."""
+"""Local foreground worker. No asset upload or remote shell."""
 import argparse,json,os,subprocess,sys,time
 from pathlib import Path
+from incidents import record,flush,classify
 ROOT=Path(__file__).resolve().parents[1]
 LOCAL=ROOT/'local'
 def main():
@@ -17,7 +18,8 @@ def main():
     result=1
     (LOCAL/'latest.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
     try:
-        env={**os.environ,'PYTHONUTF8':'1','PYTHONUNBUFFERED':'1'}
+        flush()
+        env={**os.environ,'PYTHONUTF8':'1','PYTHONUNBUFFERED':'1','CS_LOCAL_INCIDENTS':'1'}
         if a.mode=='test':
             env['CS_SMOKE_DIR']=str(out)
             cmd=[sys.executable,'-u','scripts/smoke_blender.py']
@@ -25,15 +27,23 @@ def main():
             cmd=[sys.executable,'-u','scripts/run.py','--stage','all']
         print('ColorShift: '+a.mode+' / '+env.get('CS_DEVICE','CPU'),flush=True)
         result=subprocess.call(cmd,env=env)
+        if a.mode=='test' and result!=0: record('worker','WORKER_FAILED')
+        if a.mode=='production' and result not in (0,2): record('worker','WORKER_FAILED')
         summary.update(exit_code=result,status='TECHNICAL_TEST_COMPLETED' if a.mode=='test' and result==0 else 'BLOCKED_OR_FAILED')
         if a.mode=='test' and (out/'report.json').is_file():
             data=json.loads((out/'report.json').read_text(encoding='utf-8'))
             for k in ('vehicle','views','bytes_raw','iou_min','edge_ssim_min','inliers_min','dino','lpips','compression'):
                 if k in data:summary[k]=data[k]
         print('Exit code:',result,flush=True)
+        if a.mode=='test' and result==0 and any(summary.get(k,0)<t for k,t in [('iou_min',.98),('edge_ssim_min',.90),('inliers_min',.85)]):record('metrics','QUALITY_GATE_FAILED')
         return result
+    except KeyboardInterrupt:
+        summary['status']='STOPPED';return 130
+    except Exception as exc:
+        record('worker',classify(exc));raise
     finally:
         summary['duration_seconds']=round(time.monotonic()-started,2)
         (LOCAL/'latest.json').write_text(json.dumps(summary,indent=2,allow_nan=False),encoding='utf-8')
         lock.unlink(missing_ok=True)
+        flush()
 if __name__=='__main__':raise SystemExit(main())

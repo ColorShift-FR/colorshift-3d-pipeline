@@ -4,6 +4,7 @@ from pathlib import Path
 from PIL import Image
 import numpy as np
 from metrics import geometric
+from incidents import record,classify
 root=Path(__file__).resolve().parents[1];os.chdir(root)
 out=Path(os.environ.get('CS_SMOKE_DIR',str(root/'experiments/runs/sedan-smoke'))).resolve();out.mkdir(parents=True,exist_ok=True)
 def blender(src,script,dest,extra=None):
@@ -14,6 +15,9 @@ def blender(src,script,dest,extra=None):
  with logpath.open('w') as log:
   result=subprocess.run(cmd,env=env,stdout=log,stderr=subprocess.STDOUT)
  print('\n'.join(logpath.read_text().splitlines()[-30:]),flush=True)
+ if result.returncode and os.environ.get('CS_LOCAL_INCIDENTS')=='1':
+  stage={'make_test_sedan.py':'prepare','prepare.py':'prepare','render.py':'photo','export.py':'export','import_glb.py':'import'}.get(script,'worker')
+  record(stage,classify(logpath.read_text(errors='replace')))
  result.check_returncode()
 source=out/'fixture.blend';prepared=out/'neutral.blend';raw=out/'TEST_ONLY_sedan.glb';ref=out/'reference';cand=out/'candidate'
 blender(None,'make_test_sedan.py',source)
