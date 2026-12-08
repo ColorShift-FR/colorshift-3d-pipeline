@@ -1,65 +1,64 @@
-"""Local text-to-image -> image-to-mesh prototype. Generated geometry is NEVER approved for publication."""
-import argparse,json,os,subprocess,sys,time,traceback
+"""Local inference using only ColorShift checkpoints produced by train_colorshift.py."""
+import argparse,json,os,struct,time,traceback,gc
 from pathlib import Path
-from incidents import record,classify,flush
+import numpy as np
+from PIL import Image
+import torch
+from skimage.measure import marching_cubes
+from cs_models import CSPhoto,CSReconstruction,VERSION,VIEWS,RECON_VIEWS,text_tokens,camera_features,sample_photo
+from incidents import record,flush,classify
 ROOT=Path(__file__).resolve().parents[1]
-UPSTREAM='https://github.com/VAST-AI-Research/TripoSR.git'
-COMMIT='107cefdc244c39106fa830359024f6a2f1c78871'
-def save(path,data):
-    temp=path.with_suffix('.tmp');temp.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8');temp.replace(path)
-def setup():
-    """Install only on demand; reuse the already working PyTorch CUDA environment."""
-    import importlib.util
-    required=['diffusers','accelerate','omegaconf','einops','trimesh','rembg','onnxruntime','imageio']
-    if any(importlib.util.find_spec(m) is None for m in required):
-        subprocess.run([sys.executable,'-m','pip','install','-r',str(ROOT/'requirements-generation.txt')],check=True)
-    target=ROOT/'local'/'engines'/('TripoSR-'+COMMIT[:12])
-    if not (target/'.git').is_dir():
-        target.parent.mkdir(parents=True,exist_ok=True)
-        subprocess.run(['git','clone','--no-checkout',UPSTREAM,str(target)],check=True)
-        subprocess.run(['git','-C',str(target),'checkout','--detach',COMMIT],check=True)
-    head=subprocess.check_output(['git','-C',str(target),'rev-parse','HEAD'],text=True).strip()
-    if head!=COMMIT:raise RuntimeError('Unexpected TripoSR revision')
-    if subprocess.check_output(['git','-C',str(target),'status','--porcelain','--untracked-files=no'],text=True).strip():raise RuntimeError('Modified TripoSR source')
-    return target
-def execute(stage,folder,args,env):
-    print(stage,flush=True)
-    log=folder/(stage+'.log')
-    with log.open('w',encoding='utf-8') as f:
-        proc=subprocess.Popen([sys.executable,'-u',str(ROOT/'scripts/generation_worker.py'),*map(str,args)],env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',bufsize=1)
-        for line in proc.stdout:
-            print(line,end='',flush=True);f.write(line);f.flush()
-        code=proc.wait()
-    if code:
-        record('photo' if stage=='IA_PHOTO' else 'worker',classify(log.read_text(encoding='utf-8',errors='replace')))
-        raise subprocess.CalledProcessError(code,stage)
+WEIGHTS=ROOT/'local'/'cs-weights'
+def load_own(stage,device):
+    p=WEIGHTS/(stage+'.pt')
+    c=torch.load(p,map_location='cpu',weights_only=True)
+    if c.get('architecture')!=VERSION or c.get('stage')!=stage or c.get('origin')!='COLORSHIFT_RANDOM_INIT':raise ValueError('Invalid ColorShift checkpoint')
+    model=(CSPhoto() if stage=='photo' else CSReconstruction())
+    model.load_state_dict(c['state_dict'],strict=True);model.eval().to(device)
+    return model,c
+def export_glb(path,vertices,faces):
+    # Minimal standards-compliant, unsegmented gray draft; Y-up glTF coordinates.
+    v=np.ascontiguousarray(vertices[:,[0,2,1]]*np.array([1,1,-1]),dtype='<f4')
+    f=np.ascontiguousarray(faces.reshape(-1),dtype='<u4')
+    blob=v.tobytes()+f.tobytes()
+    data={'asset':{'version':'2.0','generator':'ColorShift original reconstruction'},'scene':0,'scenes':[{'nodes':[0]}],'nodes':[{'mesh':0}],'meshes':[{'primitives':[{'attributes':{'POSITION':0},'indices':1,'material':0}]}],'materials':[{'name':'DraftNeutral','pbrMetallicRoughness':{'baseColorFactor':[.65,.65,.65,1],'metallicFactor':0,'roughnessFactor':.5}}],'buffers':[{'byteLength':len(blob)}],'bufferViews':[{'buffer':0,'byteOffset':0,'byteLength':v.nbytes,'target':34962},{'buffer':0,'byteOffset':v.nbytes,'byteLength':f.nbytes,'target':34963}],'accessors':[{'bufferView':0,'componentType':5126,'count':len(v),'type':'VEC3','min':v.min(0).tolist(),'max':v.max(0).tolist()},{'bufferView':1,'componentType':5125,'count':len(f),'type':'SCALAR'}]}
+    j=json.dumps(data,separators=(',',':')).encode();j+=b' '*(-len(j)%4)
+    path.write_bytes(struct.pack('<4sII',b'glTF',2,12+8+len(j)+8+len(blob))+struct.pack('<II',len(j),0x4e4f534a)+j+struct.pack('<II',len(blob),0x004e4942)+blob)
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--vehicle',required=True);p.add_argument('--folder',required=True,type=Path);p.add_argument('--seed',type=int,default=42);a=p.parse_args()
-    folder=a.folder.resolve()
-    runs=folder/'generated';runs.mkdir(parents=True,exist_ok=True)
-    out=runs/time.strftime('%Y%m%d-%H%M%S');out.mkdir(exist_ok=False)
-    report={'vehicle_requested':a.vehicle,'status':'STARTED','release':'BLOCKED','identity_verified':False,'dimensions_verified':False,'wheel_pivots_verified':False,'materials_verified':False,'independent_views_verified':False,'source':'AI_GENERATED_NOT_AUTHENTIC','seed':a.seed}
-    env={**os.environ,'PYTHONUTF8':'1','PYTHONUNBUFFERED':'1','HF_HOME':str(ROOT/'local'/'model-cache'),'U2NET_HOME':str(ROOT/'local'/'model-cache'/'u2net')}
-    save(out/'report.json',report)
+    p=argparse.ArgumentParser();p.add_argument('--vehicle',required=True);p.add_argument('--folder',type=Path,required=True);p.add_argument('--seed',type=int,default=42);a=p.parse_args()
+    if not all((WEIGHTS/(s+'.pt')).is_file() for s in ('photo','mesh')):
+        print('IA COLORSHIFT NON ENTRAINEES. Constituer le dataset autorise et lancer ENTRAINER.bat. Aucun moteur externe ne sera charge.',flush=True)
+        return 3
+    if not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
+    out=a.folder/'generated'/time.strftime('%Y%m%d-%H%M%S');out.mkdir(parents=True,exist_ok=False)
+    report={'vehicle_requested':a.vehicle,'status':'STARTED','release':'BLOCKED','identity_verified':False,'dimensions_verified':False,'wheel_pivots_verified':False,'materials_verified':False,'independent_views_verified':False,'source':'COLORSHIFT_OWN_WEIGHTS'}
     try:
-        print('Installation des moteurs IA si necessaire. Les poids seront telecharges au premier usage.',flush=True)
-        engine=setup()
-        execute('IA_PHOTO',out,['photo',a.vehicle,out,a.seed],env)
-        report['status']='PHOTO_GENERATED';save(out/'report.json',report)
-        execute('IA_3D',out,['mesh',engine,out],env)
-        result=subprocess.run(['node',str(ROOT/'scripts/validate.cjs'),str(out/'draft.glb')],capture_output=True,text=True,encoding='utf-8',errors='replace')
-        (out/'validator.log').write_text(result.stdout+'\n'+result.stderr,encoding='utf-8')
-        if result.returncode:
-            from incidents import validator_codes
-            for code in validator_codes(result.stdout):record('validate',code)
-            result.check_returncode()
-        report.update(status='GENERATED_DRAFT',glb_bytes=(out/'draft.glb').stat().st_size)
-        print('Brouillon IA genere. AUCUNE qualification de fidelite constructeur.',flush=True)
-        print('Dossier : '+str(out),flush=True)
-        if os.name=='nt':os.startfile(str(out))
+        model,meta=load_own('photo','cuda');report['identity_seen_in_training']=a.vehicle.strip().casefold() in meta['train_names']
+        report['photo_dataset_sha256']=meta['dataset_sha256']
+        tokens=text_tokens(a.vehicle)[None].to('cuda');views=[]
+        for i,(az,el) in enumerate(VIEWS):
+            image=sample_photo(model,tokens,camera_features(az,el)[None].to('cuda'),a.seed+i)[0].cpu()
+            views.append(image)
+            rgba=(image.permute(1,2,0).clamp(0,1).numpy()*255).astype('uint8')
+            Image.fromarray(rgba,'RGBA').save(out/f'{i:02d}.png')
+            print(f'ColorShift Photo {i+1}/24',flush=True)
+        del model,meta,tokens;gc.collect();torch.cuda.empty_cache()
+        model,meta=load_own('mesh','cuda')
+        if meta['dataset_sha256']!=report['photo_dataset_sha256']:raise ValueError('Checkpoints trained on different dataset manifests')
+        batch=torch.stack([views[i] for i in RECON_VIEWS])
+        batch[:,:3]*=batch[:,3:4]
+        with torch.inference_mode():vox=model((batch[None]*2-1).to('cuda')).sigmoid()[0].cpu().numpy()
+        np.save(out/'occupancy-probabilities.npy',vox)
+        if not vox.min()<.5<vox.max():raise ValueError('No surface at fixed occupancy threshold')
+        verts,faces,_,_=marching_cubes(np.pad(vox,1),level=.5,gradient_direction='descent')
+        export_glb(out/'draft.glb',(verts-1)/(vox.shape[0]-1)-.5,faces)
+        import subprocess
+        subprocess.run(['node',str(ROOT/'scripts/validate.cjs'),str(out/'draft.glb')],check=True)
+        report.update(status='GENERATED_DRAFT',triangles=len(faces),glb_bytes=(out/'draft.glb').stat().st_size)
+        print('Brouillon ColorShift non qualifie : '+str(out),flush=True)
         return 2
     except Exception as e:
-        report['status']='GENERATION_FAILED';traceback.print_exc();record('worker',classify(e));return 1
+        traceback.print_exc();record('worker',classify(e));report['status']='GENERATION_FAILED';return 1
     finally:
-        save(out/'report.json',report);flush()
+        (out/'report.json').write_text(json.dumps(report,indent=2),encoding='utf-8');flush()
 if __name__=='__main__':raise SystemExit(main())

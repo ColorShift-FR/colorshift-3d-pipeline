@@ -20,3 +20,5 @@ V0.3 : tests V0.2 relancés localement, 5/5 réussis. Scripts publiés avec sép
 - Installation Windows utilisateur : GitHub CLI 2.106.1 installe, auth status non connecte a interrompu le script sous PowerShell. Correctif : traiter le code de sortie sans erreur native terminante, reactiver temporairement les invites GH, proposer auth login --web, poursuivre l'installation locale si auth indisponible. Aucun test d'authentification reel effectue ici.
 
 - Generalisation multi-vehicules : tests synthetiques des dimensions et topologies voiture/moto/camion, detection de demande inconnue. Recherche de pistes commerciales annoncees sur Sketchfab et creation guidee du profil. Tests reels des autres vehicules et reconstruction photo-only non effectues.
+
+- Correction de périmètre : retrait des moteurs génératifs préentraînés, ajout de CSPhoto et CSReconstruction initialisés aléatoirement, entraînement local, contrat de corpus, test neural synthétique. Aucun résultat de génération réelle ni poids appris sur véhicule fournis.

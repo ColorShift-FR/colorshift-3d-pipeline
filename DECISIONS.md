@@ -15,3 +15,5 @@
 - Remplace le partage de rapport volontaire : uniquement les incidents structures (etape, code allowliste, SHA) dans Issues, sans resultats ni journaux bruts. Git fetch au lancement, merge --ff-only si revision nouvelle ; hors ligne, version locale. Authentification GH CLI locale, pas de jeton dans le depot. Pas de serveur HTTP nouveau.
 
 - Moteur multi-vehicules : profil documente independant (dimensions, essieux, roues, roles), licence liee par SHA256 au profil. Catalogue local et recherche Sketchfab de pistes, pas de substitution ni d'approbation automatique. BMW uniquement reference ; les contrats non routiers et la reconstruction photo-only restent a developper.
+
+- Exigence utilisateur : architectures et poids génératifs propres, entraînement de zéro. Retrait de l'intégration générative tierce. Bibliothèques de calcul/rendu et métriques indépendantes conservées. V0.1 photo diffusion RGBA 128 et reconstruction quatre vues vers grille 32³. Données réelles autorisées, segmentation et validation commerciale restent indispensables.

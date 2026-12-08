@@ -6,7 +6,7 @@ from vehicle_catalog import choose,command,ready
 ROOT=Path(__file__).resolve().parents[1]
 LOCAL=ROOT/'local'
 def main():
-    p=argparse.ArgumentParser();p.add_argument('mode',choices=['test','production','catalog']);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('mode',choices=['test','production','catalog','train']);a=p.parse_args()
     os.chdir(ROOT);LOCAL.mkdir(exist_ok=True)
     folder=choose() if a.mode=='catalog' else ROOT/'source'
     if folder is None:return 2
@@ -27,6 +27,8 @@ def main():
         if a.mode=='test':
             env['CS_SMOKE_DIR']=str(out)
             cmd=[sys.executable,'-u','scripts/smoke_blender.py']
+        elif a.mode=='train':
+            cmd=[sys.executable,'-u','scripts/train_colorshift.py']
         elif a.mode=='generation':
             name=json.loads((folder/'request.json').read_text(encoding='utf-8'))['name']
             cmd=[sys.executable,'-u','scripts/generate_vehicle.py','--vehicle',name,'--folder',str(folder)]
@@ -36,7 +38,7 @@ def main():
         result=subprocess.call(cmd,env=env)
         if a.mode=='test' and result!=0: record('worker','WORKER_FAILED')
         if a.mode=='production' and result not in (0,2): record('worker','WORKER_FAILED')
-        summary.update(exit_code=result,status='TECHNICAL_TEST_COMPLETED' if a.mode=='test' and result==0 else ('DRAFT_NOT_RELEASED' if a.mode=='generation' and result==2 else ('CANDIDATE_NOT_RELEASED' if a.mode=='production' and result==2 else 'BLOCKED_OR_FAILED')))
+        summary.update(exit_code=result,status='TECHNICAL_TEST_COMPLETED' if a.mode=='test' and result==0 else ('TRAINING_DATA_REQUIRED' if a.mode=='train' and result==2 else ('TRAINED_NOT_QUALIFIED' if a.mode=='train' and result==0 else ('TRAINING_REQUIRED' if a.mode=='generation' and result==3 else ('DRAFT_NOT_RELEASED' if a.mode=='generation' and result==2 else ('CANDIDATE_NOT_RELEASED' if a.mode=='production' and result==2 else 'BLOCKED_OR_FAILED'))))))
         if a.mode=='test' and (out/'report.json').is_file():
             data=json.loads((out/'report.json').read_text(encoding='utf-8'))
             for k in ('vehicle','views','bytes_raw','iou_min','edge_ssim_min','inliers_min','dino','lpips','compression'):

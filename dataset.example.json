@@ -1,0 +1,139 @@
+{
+  "schema": 1,
+  "samples": [
+    {
+      "id": "example-not-a-real-sample",
+      "name": "",
+      "group": "",
+      "split": "train",
+      "training_rights_reviewed": false,
+      "license_proof": "evidence/example.txt",
+      "license_sha256": "",
+      "views": [
+        [
+          0,
+          0
+        ],
+        [
+          60,
+          0
+        ],
+        [
+          120,
+          0
+        ],
+        [
+          180,
+          0
+        ],
+        [
+          240,
+          0
+        ],
+        [
+          300,
+          0
+        ],
+        [
+          0,
+          20
+        ],
+        [
+          60,
+          20
+        ],
+        [
+          120,
+          20
+        ],
+        [
+          180,
+          20
+        ],
+        [
+          240,
+          20
+        ],
+        [
+          300,
+          20
+        ],
+        [
+          0,
+          45
+        ],
+        [
+          120,
+          45
+        ],
+        [
+          180,
+          45
+        ],
+        [
+          240,
+          45
+        ],
+        [
+          300,
+          45
+        ],
+        [
+          90,
+          0
+        ],
+        [
+          270,
+          0
+        ],
+        [
+          45,
+          20
+        ],
+        [
+          135,
+          20
+        ],
+        [
+          225,
+          20
+        ],
+        [
+          315,
+          20
+        ],
+        [
+          0,
+          90
+        ]
+      ],
+      "images": [
+        "example/00.png",
+        "example/01.png",
+        "example/02.png",
+        "example/03.png",
+        "example/04.png",
+        "example/05.png",
+        "example/06.png",
+        "example/07.png",
+        "example/08.png",
+        "example/09.png",
+        "example/10.png",
+        "example/11.png",
+        "example/12.png",
+        "example/13.png",
+        "example/14.png",
+        "example/15.png",
+        "example/16.png",
+        "example/17.png",
+        "example/18.png",
+        "example/19.png",
+        "example/20.png",
+        "example/21.png",
+        "example/22.png",
+        "example/23.png"
+      ],
+      "occupancy": "example/occupancy.npy"
+    }
+  ]
+}

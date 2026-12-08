@@ -1,0 +1,22 @@
+name: ColorShift own neural models
+on:
+  push:
+    paths:
+      - 'scripts/cs_*.py'
+      - 'scripts/train_colorshift.py'
+      - 'scripts/generate_vehicle.py'
+      - '.github/workflows/own-models.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install numpy Pillow scikit-image
+      - run: python scripts/train_colorshift.py --smoke
