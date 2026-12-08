@@ -2,7 +2,7 @@
 | Mesure | Cible | Résultat réel |
 |---|---|---|
 | Tests V0.2 locaux | réussite | 5/5 |
-| Tests V0.3 | réussite | CI à vérifier |
+| Tests V0.3 | réussite | 6/6 réussis (Actions 48171430471) |
 | IoU silhouette | ≥ 0,98 | Non mesuré |
 | SSIM contours | ≥ 0,90 | Non mesuré |
 | Inliers SIFT | ≥ 0,85 | Non mesuré |
@@ -16,3 +16,5 @@
 | glTF validator | 0 erreur | Non exécuté |
 
 Code publié sur GitHub ; aucune géométrie source acquise et vérifiée. Blender et GPU indisponibles ici. Durée de 60 minutes non réalisée. Boucles d'essai et sélection codées mais non exécutées sur véhicule. Import Blender du GLB compressé KTX2/Meshopt peut échouer ; prévoir décodage compatible avant rendu indépendant. Les images ancre ne certifient pas l'authenticité du modèle. Droits, logos, largeur indépendante, AO, retopologie, pivots et performances restent non validés. Reconstruction photo-only non implémentée. Aucune publication GLB automatique. WordPress intact. Ne jamais présenter le résultat comme identique.
+
+Contrôle de provenance ajouté après cette exécution : manifeste SHA-256 de la géométrie, licence, caméras et 24 images, vérification des scores avant le stage 3D. Trois nouveaux tests de ce contrôle attendent CI. Ce manifeste protège contre les modifications accidentelles ; il n'est pas une signature ni une preuve indépendante d'authenticité.

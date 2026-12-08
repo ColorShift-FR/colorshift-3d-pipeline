@@ -2,6 +2,7 @@
 import argparse,csv,json,os,subprocess,sys,time,shutil
 from pathlib import Path
 from license_gate import verify
+from reference_gate import seal,verify_reference
 ROOT=Path(__file__).resolve().parents[1]
 FIELDS=['iteration','parameter','bytes','iou_min','ssim_min','inliers_min','dino_min','lpips_max','accepted','status']
 def dominates(a,b):
@@ -21,7 +22,7 @@ def main():
         if remain<=0: raise TimeoutError('3h budget exceeded')
         return subprocess.run(list(map(str,cmd)),check=True,env=env,timeout=remain,capture_output=True,text=True)
     def blender(source,script,dest,env=None):
-        return run(['blender','-b',source,'--python-exit-code','1','-P','scripts/'+script,'--',dest],env)
+        return run(['blender','--disable-autoexec','-b',source,'--python-exit-code','1','-P','scripts/'+script,'--',dest],env)
     def score(row,rows):
         row.update(iou_min=min(r['iou'] for r in rows),ssim_min=min(r['edge_ssim'] for r in rows),inliers_min=min(r['inliers'] for r in rows),dino_min=min(r['dino'] for r in rows),lpips_max=max(r['lpips'] for r in rows))
         return [row[k] for k in ('iou_min','ssim_min','inliers_min','dino_min')]+[-row['lpips_max']]
@@ -48,6 +49,7 @@ def main():
                     blender(prepared,'render.py',candidate,{**os.environ,'CS_SAMPLES':str(samples),'CS_CAMERAS':str(anchor/'cameras.json')})
                     rows=compare(anchor,candidate,f'metrics-photo-{i}'); v=score(row,rows)
                     if all(r['pass'] for r in rows) and dominates(v,best):
+                        seal(candidate,args.source,args.license,rows)
                         best=v; ref=candidate; row.update(accepted=True,status='PHOTO_CANDIDATE'); log(row); break
                     stale+=1; row['status']='REJECTED'; log(row)
                 except Exception as e: stale+=1; failure(row,e)
@@ -56,7 +58,7 @@ def main():
         else:
             if not args.reference: raise ValueError('--reference is required')
             ref=Path(args.reference).resolve()
-            if not (ref/'cameras.json').is_file(): raise ValueError('Missing reference cameras')
+            verify_reference(ref,args.source,args.license)
         if args.stage=='photo':
             print('Photo candidate:',ref); return 0
     except Exception as e:
