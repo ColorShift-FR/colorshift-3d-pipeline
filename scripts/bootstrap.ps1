@@ -9,6 +9,8 @@ if(Test-Path (Join-Path $Local 'worker.json')){Write-Host 'Arreter ColorShift av
 $env:Path=(@($env:Path,[Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User')) -join ';')
 $env:GIT_TERMINAL_PROMPT='0'
 $env:GCM_INTERACTIVE='Never'
+$ghdir=Join-Path $env:ProgramFiles 'GitHub CLI'
+if(Test-Path (Join-Path $ghdir 'gh.exe')){$env:Path=$ghdir+';'+$env:Path}
 $env:GH_PROMPT_DISABLED='1'
 $git=Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if(!$git -and (Test-Path "$env:ProgramFiles\Git\cmd\git.exe")){$git=Get-Command "$env:ProgramFiles\Git\cmd\git.exe"}

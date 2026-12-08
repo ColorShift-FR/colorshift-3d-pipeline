@@ -43,7 +43,7 @@ def record(stage,code,root=ROOT,rev=None):
             Path(temp).unlink(missing_ok=True)
     return file
 def gh(args):
-    return subprocess.run(['gh','--repo',REPO,*args],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=30,env={**os.environ,'GH_PROMPT_DISABLED':'1'})
+    return subprocess.run(['gh',*args,'--repo',REPO],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=30,env={**os.environ,'GH_PROMPT_DISABLED':'1'})
 def flush(root=ROOT,send=gh):
     folder=Path(root)/'local'/'incidents'
     for file in sorted(folder.glob('*.json')):

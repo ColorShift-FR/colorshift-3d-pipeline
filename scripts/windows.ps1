@@ -5,6 +5,8 @@ Set-Location -LiteralPath $Root
 $Local = Join-Path $Root 'local'
 $Lock = Join-Path $Local 'worker.json'
 $Py = Join-Path $Root '.venv\Scripts\python.exe'
+$IncidentStage='startup'
+$DependencyStamp=Join-Path $Local 'dependencies.sha256'
 $Expected = 'https://github.com/ColorShift-FR/colorshift-3d-pipeline.git'
 function Refresh-Path {
     $env:Path = (@($env:Path,[Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User')) -join ';')
@@ -50,6 +52,44 @@ function Find-BasePython {
     }
     return $null
 }
+
+function Find-Gh {
+    Find-Exe 'gh.exe' @("$env:ProgramFiles\GitHub CLI\gh.exe","$env:LOCALAPPDATA\Programs\GitHub CLI\gh.exe")
+}
+function Enable-Incidents {
+    $gh=Find-Gh
+    if(!$gh){Install-Winget 'GitHub.cli';$gh=Find-Gh}
+    if(!$gh){throw 'GitHub CLI introuvable.'}
+    $env:Path=(Split-Path -Parent $gh)+';'+$env:Path
+    & $gh auth status --hostname github.com 2>$null
+    if($LASTEXITCODE -ne 0){
+        Invoke-Checked $gh @('auth','login','--hostname','github.com','--git-protocol','https','--web')
+    }
+    Invoke-Checked $gh @('auth','setup-git')
+    $env:GH_PROMPT_DISABLED='1'
+}
+function Dependency-Hash {
+    $hashes=@('requirements.txt','scripts/dependencies-version.txt') | ForEach-Object {(Get-FileHash -LiteralPath (Join-Path $Root $_) -Algorithm SHA256).Hash}
+    return ($hashes -join ':')
+}
+function Flush-Incidents {
+    $gh=Find-Gh
+    if($gh){$env:Path=(Split-Path -Parent $gh)+';'+$env:Path}
+    if(Test-Path -LiteralPath $Py){& $Py (Join-Path $Root 'scripts\incidents.py') flush}
+}
+function Report-Failure([string]$Stage,[string]$Code){
+    $gh=Find-Gh
+    if($gh){$env:Path=(Split-Path -Parent $gh)+';'+$env:Path}
+    if(Test-Path -LiteralPath $Py){
+        & $Py (Join-Path $Root 'scripts\incidents.py') record $Stage $Code
+    }else{
+        $folder=Join-Path $Local 'incidents'
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        $data=@{stage=$Stage;code=$Code;revision='unknown'} | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText((Join-Path $folder ("setup-"+$Stage+"-"+$Code+".json")),$data)
+    }
+}
+
 function Configure-Environment {
     Refresh-Path
     $blender=Find-Blender
@@ -86,7 +126,9 @@ try {
     switch($Action){
         'install' {
             Require-Idle
+            $IncidentStage='install'
             Refresh-Path
+            Enable-Incidents
             if(!(Find-BasePython)){Install-Winget 'Python.Python.3.11'}
             if(!(Find-Blender)){Install-Winget 'BlenderFoundation.Blender.LTS.4.5'}
             if(!(Find-Exe 'node.exe' @("$env:ProgramFiles\nodejs\node.exe"))){Install-Winget 'OpenJS.NodeJS.LTS'}
@@ -117,19 +159,28 @@ try {
             Invoke-Checked $Py @('-c','import torch; print(torch.__version__); assert torch.cuda.is_available(), "CUDA indisponible: pilote NVIDIA a mettre a jour"; print(torch.cuda.get_device_name(0)); print(torch.cuda.get_device_properties(0).total_memory // 1048576, "MiB VRAM")')
             Invoke-Checked (Find-Blender) @('--disable-autoexec','-b','--python-exit-code','1','-P','scripts/gpu_probe.py')
             Invoke-Checked $Py @('-m','unittest','discover','-s','tests','-v')
+            [IO.File]::WriteAllText($DependencyStamp,(Dependency-Hash))
+            Flush-Incidents
             Write-Host 'Installation terminee. Lancer DEMARRER.bat.'
         }
         {$_ -in @('start','test')} {
             Require-Idle
+            if(!(Test-Path -LiteralPath $Py) -or !(Test-Path -LiteralPath $DependencyStamp) -or (Get-Content -LiteralPath $DependencyStamp -Raw) -ne (Dependency-Hash)){
+                Write-Host 'Installation initiale ou dependances modifiees.'
+                Invoke-Checked 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $Root 'scripts\windows.ps1'),'-Action','install')
+            }
             Configure-Environment
-            if(!(Test-Path -LiteralPath $Py)){throw 'Lancer INSTALLATION.bat en premier.'}
+            Flush-Incidents
             $mode='test'
             if($Action -eq 'start' -and (Test-Path -LiteralPath 'source/vehicle.blend') -and (Test-Path -LiteralPath 'source/license.json')){
                 $mode='production'
                 if(!(Find-Ktx)){throw 'KTX absent. Lancer INSTALLATION.bat.'}
             }
             if($mode -eq 'test'){Write-Host 'Test technique : berline generique, PAS une BMW authentique.'}
-            Invoke-Checked $Py @('-u',(Join-Path $Root 'scripts\local_runner.py'),$mode)
+            & $Py -u (Join-Path $Root 'scripts\local_runner.py') $mode
+            $workerExit=$LASTEXITCODE
+            if($workerExit -eq 2){Write-Host 'Publication bloquee : consulter les logs locaux.'}
+            exit $workerExit
         }
         'stop' {
             if(!(Test-Path -LiteralPath $Lock)){Write-Host 'Aucun traitement ColorShift actif.';break}
@@ -153,30 +204,11 @@ try {
         }
         'report' {
             Require-Idle
-            $report=Join-Path $Local 'latest.json'
-            if(!(Test-Path -LiteralPath $report)){throw 'Aucun rapport local. Lancer un test.'}
-            $data=Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
-            if($data.status -eq 'STARTED'){throw 'Rapport incomplet.'}
-            $git=Require-Git;Require-Clean $git
-            Invoke-Checked $git @('pull','--ff-only','origin','main')
-            $head=& $git rev-parse HEAD; $remote=& $git rev-parse origin/main
-            if($head -ne $remote){throw 'Commits locaux non publies. Push automatique refuse.'}
-            $safe=[ordered]@{}
-            foreach($key in @('schema','mode','status','release','exit_code','duration_seconds','vehicle','views','bytes_raw','iou_min','edge_ssim_min','inliers_min','dino','lpips','compression')){
-                if($null -ne $data.PSObject.Properties[$key]){$safe[$key]=$data.$key}
-            }
-            New-Item -ItemType Directory -Force -Path 'diagnostics' | Out-Null
-            $json=$safe | ConvertTo-Json -Depth 4
-            [IO.File]::WriteAllText((Join-Path $Root 'diagnostics\windows-latest.json'),$json+[Environment]::NewLine,(New-Object Text.UTF8Encoding($false)))
-            Invoke-Checked $git @('add','--','diagnostics/windows-latest.json')
-            & $git diff --cached --quiet -- diagnostics/windows-latest.json
-            if($LASTEXITCODE -eq 0){Write-Host 'Rapport deja identique.';break}
-            if($LASTEXITCODE -ne 1){throw 'git diff a echoue.'}
-            Invoke-Checked $git @('commit','-m','Report local ColorShift diagnostic','--','diagnostics/windows-latest.json')
-            Invoke-Checked $git @('push','origin','HEAD:main')
-            Write-Host 'Rapport transmis. Aucun modele ni source transmis.'
+            Write-Host 'Aucun resultat envoye. Synchronisation des incidents uniquement.'
+            Flush-Incidents
         }
         'diagnostic' {
+            $IncidentStage='diagnostic'
             Configure-Environment
             Invoke-Checked (Find-Blender) @('--disable-autoexec','-b','--python-exit-code','1','-P','scripts/gpu_probe.py')
             Invoke-Checked $Py @('-c','import torch; print(torch.__version__); print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")')
@@ -186,5 +218,6 @@ try {
     exit 0
 } catch {
     Write-Host ("ERREUR: "+$_.Exception.Message) -ForegroundColor Red
+    if($Action -ne 'stop'){try{Report-Failure $IncidentStage 'DEPENDENCY_FAILED'}catch{Write-Host 'Incident non transmis; consulter les logs locaux.'}}
     exit 1
 }

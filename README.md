@@ -1,7 +1,7 @@
 # ColorShift — Photo et 3D
 Prototype V0.3 non qualifié. BMW M3 Competition G80 2021 pré-restylage, pas de véhicule réel inclus. Approche géométrie source conservée ; pas de variantes.
 ## Windows / RTX NVIDIA
-Voir [WINDOWS.md](WINDOWS.md). Cloner le depot prive puis lancer INSTALLATION.bat et DEMARRER.bat. Les autres commandes .bat gerent arret, test, diagnostic, mises a jour et envoi volontaire du rapport. Les essais locaux ne modifient plus les journaux Git suivis.
+Voir [WINDOWS.md](WINDOWS.md). Cloner le depot prive puis lancer INSTALLATION.bat et DEMARRER.bat. Les autres commandes .bat gerent arret, test, diagnostic, mises a jour et remontee des incidents uniquement. Au demarrage, synchronisation fast-forward si nouvelle revision ; si hors ligne, utilisation de la derniere version locale. Resultats et journaux locaux uniquement ; incidents classes envoyes aux Issues privees via GitHub CLI, sans push du PC.
 
 ## Installation
 Python 3.11+, Blender 4.x, Node.js, KTX-Software compatible, Git LFS. GPU recommandé pour les métriques. Les versions d'outils de compression et leur compatibilité restent à tester.

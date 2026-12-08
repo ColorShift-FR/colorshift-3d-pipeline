@@ -85,7 +85,7 @@ def main():
         if args.stage=='photo':
             print('Photo candidate:',ref); return 0
     except Exception as e:
-        failure(dict(iteration='setup',accepted=False),e); return 2
+        failure(dict(iteration='setup',accepted=False),e); return 1
     best=None; stale=0
     for i,(ratio,level) in enumerate([(1,'medium'),(1,'high'),(.9,'high'),(.8,'high'),(.7,'high'),(.6,'high')]):
         if stale>=5 or time.monotonic()>=deadline: break

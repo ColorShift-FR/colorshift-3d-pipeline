@@ -19,8 +19,10 @@ jobs:
       - shell: powershell
         run: |
           $tokens=$null; $errors=$null
-          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'scripts/windows.ps1'),[ref]$tokens,[ref]$errors) | Out-Null
-          if($errors.Count){$errors | Format-List; exit 1}
+          foreach($file in @('scripts/windows.ps1','scripts/bootstrap.ps1')) {
+            [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $file),[ref]$tokens,[ref]$errors) | Out-Null
+            if($errors.Count){$errors | Format-List; exit 1}
+          }
       - run: pip install numpy opencv-python-headless scikit-image Pillow
       - run: python -m compileall scripts
       - run: python -m unittest discover -s tests -v

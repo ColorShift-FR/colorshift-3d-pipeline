@@ -29,7 +29,7 @@ def main():
         result=subprocess.call(cmd,env=env)
         if a.mode=='test' and result!=0: record('worker','WORKER_FAILED')
         if a.mode=='production' and result not in (0,2): record('worker','WORKER_FAILED')
-        summary.update(exit_code=result,status='TECHNICAL_TEST_COMPLETED' if a.mode=='test' and result==0 else 'BLOCKED_OR_FAILED')
+        summary.update(exit_code=result,status='TECHNICAL_TEST_COMPLETED' if a.mode=='test' and result==0 else ('CANDIDATE_NOT_RELEASED' if a.mode=='production' and result==2 else 'BLOCKED_OR_FAILED'))
         if a.mode=='test' and (out/'report.json').is_file():
             data=json.loads((out/'report.json').read_text(encoding='utf-8'))
             for k in ('vehicle','views','bytes_raw','iou_min','edge_ssim_min','inliers_min','dino','lpips','compression'):
