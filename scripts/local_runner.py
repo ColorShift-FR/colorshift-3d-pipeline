@@ -15,6 +15,7 @@ def main():
     out=ROOT/'experiments'/'runs'/('local-test-'+stamp)
     summary={'schema':1,'mode':a.mode,'status':'STARTED','release':'BLOCKED'}
     result=1
+    (LOCAL/'latest.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
     try:
         env={**os.environ,'PYTHONUTF8':'1','PYTHONUNBUFFERED':'1'}
         if a.mode=='test':

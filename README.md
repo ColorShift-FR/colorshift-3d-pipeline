@@ -1,13 +1,15 @@
 # ColorShift — Photo et 3D
 Prototype V0.3 non qualifié. BMW M3 Competition G80 2021 pré-restylage, pas de véhicule réel inclus. Approche géométrie source conservée ; pas de variantes.
+## Windows / RTX NVIDIA
+Voir [WINDOWS.md](WINDOWS.md). Cloner le depot prive puis lancer INSTALLATION.bat et DEMARRER.bat. Les autres commandes .bat gerent arret, test, diagnostic, mises a jour et envoi volontaire du rapport. Les essais locaux ne modifient plus les journaux Git suivis.
+
 ## Installation
 Python 3.11+, Blender 4.x, Node.js, KTX-Software compatible, Git LFS. GPU recommandé pour les métriques. Les versions d'outils de compression et leur compatibilité restent à tester.
 ```sh
 python -m venv .venv
 . .venv/bin/activate
 pip install -r requirements.txt
-npm install --no-save gltf-validator
-npm install -g @gltf-transform/cli
+npm install --no-save --package-lock=false @gltf-transform/cli@4 gltf-validator
 python -m unittest discover -s tests -v
 ```
 Fournir source/vehicle.blend et source/license.json (voir license.example.json), preuve locale et SHA-256. Blender : mètres, Z haut, +X avant, sol Z=0, matériaux CS_* et roues CS_Wheel_* (quatre empties indépendants). Préparer pivots, segmentation et AO. Largeur sans rétroviseurs déclarée dans la propriété de scène CS_BodyWidthMeters (non indépendante).

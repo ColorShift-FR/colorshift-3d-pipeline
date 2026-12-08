@@ -9,3 +9,5 @@
 - Publication GLB bloquée tant que logos, pivots, AO, dimensions finales, performances et droits tiers ne sont pas prouvés.
 - Viewer autonome hors WordPress.
 - Dépôt privé créé par le propriétaire ; commits via GitHub après confirmation des permissions.
+
+- Windows x64, Blender 4.5 LTS, Python 3.11, CUDA 12.8 via PyTorch 2.8, selection OptiX puis CUDA explicite. Aucun acces distant au PC. Pas de push des sources, modeles ou logs bruts. Rapports synthetiques transmis uniquement par ENVOYER_RAPPORT.bat. Les journaux d'execution restent par essai hors Git.

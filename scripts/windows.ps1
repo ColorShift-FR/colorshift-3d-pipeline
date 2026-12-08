@@ -1,0 +1,190 @@
+param([Parameter(Mandatory=$true)][ValidateSet('install','start','test','stop','update','report','diagnostic')][string]$Action)
+$ErrorActionPreference = 'Stop'
+$Root = Split-Path -Parent $PSScriptRoot
+Set-Location -LiteralPath $Root
+$Local = Join-Path $Root 'local'
+$Lock = Join-Path $Local 'worker.json'
+$Py = Join-Path $Root '.venv\Scripts\python.exe'
+$Expected = 'https://github.com/ColorShift-FR/colorshift-3d-pipeline.git'
+function Refresh-Path {
+    $env:Path = (@($env:Path,[Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User')) -join ';')
+}
+function Find-Exe([string]$Name,[string[]]$Candidates=@()) {
+    $cmd = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if($cmd){ return $cmd.Source }
+    foreach($p in $Candidates) { if($p -and (Test-Path -LiteralPath $p -PathType Leaf)){return $p} }
+    return $null
+}
+function Invoke-Checked([string]$Exe,[string[]]$Arguments=@()) {
+    & $Exe @Arguments
+    if($LASTEXITCODE -ne 0){throw "$Exe : exit code $LASTEXITCODE"}
+}
+function Install-Winget([string]$Id) {
+    $winget=Find-Exe 'winget.exe'
+    if(!$winget){throw 'WinGet absent. Installer App Installer depuis Microsoft Store.'}
+    Invoke-Checked $winget @('install','--id',$Id,'--exact','--source','winget','--accept-package-agreements','--accept-source-agreements','--disable-interactivity')
+    Refresh-Path
+}
+function Find-Blender {
+    $paths=@()
+    foreach($dir in @("$env:ProgramFiles\Blender Foundation","$env:LOCALAPPDATA\Programs\Blender Foundation")){
+        if(Test-Path -LiteralPath $dir){$paths+=@(Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue | Where-Object Name -Like 'Blender 4.5*' | ForEach-Object {Join-Path $_.FullName 'blender.exe'})}
+    }
+    Find-Exe 'blender.exe' $paths
+}
+function Find-Ktx {
+    $paths=@()
+    foreach($dir in @("$env:ProgramFiles\KTX-Software","$env:ProgramFiles\KTX Software","$env:LOCALAPPDATA\Programs\KTX-Software")){
+        if(Test-Path -LiteralPath $dir){$paths+=@(Get-ChildItem -LiteralPath $dir -Filter 'ktx.exe' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)}
+    }
+    Find-Exe 'ktx.exe' $paths
+}
+function Find-BasePython {
+    $launcher=Find-Exe 'py.exe' @("$env:LOCALAPPDATA\Programs\Python\Launcher\py.exe","$env:WINDIR\py.exe")
+    if($launcher){
+        $path=& $launcher -3.11 -c 'import sys;print(sys.executable)' 2>$null
+        if($LASTEXITCODE -eq 0 -and $path -and (Test-Path -LiteralPath $path)){return $path}
+    }
+    foreach($path in @("$env:LOCALAPPDATA\Programs\Python\Python311\python.exe","$env:ProgramFiles\Python311\python.exe")){
+        if(Test-Path -LiteralPath $path){return $path}
+    }
+    return $null
+}
+function Configure-Environment {
+    Refresh-Path
+    $blender=Find-Blender
+    $node=Find-Exe 'node.exe' @("$env:ProgramFiles\nodejs\node.exe")
+    $ktx=Find-Ktx
+    if(!$blender -or !$node){throw 'Blender ou Node.js absent. Lancer INSTALLATION.bat.'}
+    $dirs=@((Split-Path -Parent $blender),(Split-Path -Parent $node))
+    if($ktx){$dirs+=(Split-Path -Parent $ktx)}
+    $env:Path=($dirs -join ';')+';'+$env:Path
+    if(!$env:CS_DEVICE){$env:CS_DEVICE='AUTO'}
+    if(!$env:CS_DENOISE){$env:CS_DENOISE='1'}
+    $env:PYTHONUTF8='1'
+    $env:PYTHONUNBUFFERED='1'
+}
+function Require-Idle {
+    if(Test-Path -LiteralPath $Lock){throw 'Un traitement est actif ou son verrou persiste. Lancer ARRETER.bat.'}
+}
+function Require-Git {
+    $git=Find-Exe 'git.exe' @("$env:ProgramFiles\Git\cmd\git.exe")
+    if(!$git){throw 'Git absent. Installer Git for Windows.'}
+    if(!(Test-Path -LiteralPath (Join-Path $Root '.git'))){throw 'Ce dossier doit provenir de git clone, pas du ZIP.'}
+    $remote=& $git remote get-url origin
+    if($LASTEXITCODE -ne 0 -or $remote -notin @($Expected,'https://github.com/ColorShift-FR/colorshift-3d-pipeline','git@github.com:ColorShift-FR/colorshift-3d-pipeline.git')){throw 'Remote inattendu. Aucun changement effectue.'}
+    $branch=& $git branch --show-current
+    if($LASTEXITCODE -ne 0 -or $branch -ne 'main'){throw 'Seule la branche main est prise en charge.'}
+    return $git
+}
+function Require-Clean([string]$Git) {
+    $changes=& $Git status --porcelain
+    if($LASTEXITCODE -ne 0 -or $changes){throw 'Modifications locales Git detectees. Sauvegarder manuellement avant synchronisation.'}
+}
+try {
+    New-Item -ItemType Directory -Force -Path $Local | Out-Null
+    switch($Action){
+        'install' {
+            Require-Idle
+            Refresh-Path
+            if(!(Find-BasePython)){Install-Winget 'Python.Python.3.11'}
+            if(!(Find-Blender)){Install-Winget 'BlenderFoundation.Blender.LTS.4.5'}
+            if(!(Find-Exe 'node.exe' @("$env:ProgramFiles\nodejs\node.exe"))){Install-Winget 'OpenJS.NodeJS.LTS'}
+            if(!(Find-Ktx)){
+                $installer=Join-Path $Local 'KTX-Software-4.4.2-Windows-x64.exe'
+                $url='https://github.com/KhronosGroup/KTX-Software/releases/download/v4.4.2/KTX-Software-4.4.2-Windows-x64.exe'
+                $hash='1f323b0fec19794f5e6c0425a61d4b1da396872a10be862d105f4f4b2d2957fe'
+                Write-Host 'Installation KTX-Software officielle (valider la fenetre si necessaire).'
+                Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $installer
+                if((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $hash){throw 'SHA256 KTX incorrect; installateur non execute.'}
+                $process=Start-Process -FilePath $installer -Wait -PassThru
+                if($process.ExitCode -ne 0){throw 'Installation KTX interrompue.'}
+                Refresh-Path
+            }
+            Configure-Environment
+            $base=Find-BasePython
+            if(!$base){throw 'Python 3.11 introuvable. Relancer apres installation.'}
+            if(!(Test-Path -LiteralPath $Py)){Invoke-Checked $base @('-m','venv','.venv')}
+            Invoke-Checked $Py @('-m','pip','install','--upgrade','pip')
+            Invoke-Checked $Py @('-m','pip','install','torch==2.8.0','torchvision==0.23.0','--index-url','https://download.pytorch.org/whl/cu128')
+            Invoke-Checked $Py @('-m','pip','install','-r','requirements.txt')
+            $npm=Find-Exe 'npm.cmd' @("$env:ProgramFiles\nodejs\npm.cmd")
+            if(!$npm){throw 'npm introuvable.'}
+            Invoke-Checked $npm @('install','--no-save','--package-lock=false','@gltf-transform/cli@4','gltf-validator')
+            Invoke-Checked $Py @('scripts/optimize.py','--check')
+            if(!(Find-Ktx)){throw 'KTX introuvable. Ajouter le dossier bin de KTX au PATH, puis relancer.'}
+            Invoke-Checked (Find-Ktx) @('--version')
+            Invoke-Checked $Py @('-c','import torch; print(torch.__version__); assert torch.cuda.is_available(), "CUDA indisponible: pilote NVIDIA a mettre a jour"; print(torch.cuda.get_device_name(0)); print(torch.cuda.get_device_properties(0).total_memory // 1048576, "MiB VRAM")')
+            Invoke-Checked (Find-Blender) @('--disable-autoexec','-b','--python-exit-code','1','-P','scripts/gpu_probe.py')
+            Invoke-Checked $Py @('-m','unittest','discover','-s','tests','-v')
+            Write-Host 'Installation terminee. Lancer DEMARRER.bat.'
+        }
+        {$_ -in @('start','test')} {
+            Require-Idle
+            Configure-Environment
+            if(!(Test-Path -LiteralPath $Py)){throw 'Lancer INSTALLATION.bat en premier.'}
+            $mode='test'
+            if($Action -eq 'start' -and (Test-Path -LiteralPath 'source/vehicle.blend') -and (Test-Path -LiteralPath 'source/license.json')){
+                $mode='production'
+                if(!(Find-Ktx)){throw 'KTX absent. Lancer INSTALLATION.bat.'}
+            }
+            if($mode -eq 'test'){Write-Host 'Test technique : berline generique, PAS une BMW authentique.'}
+            Invoke-Checked $Py @('-u',(Join-Path $Root 'scripts\local_runner.py'),$mode)
+        }
+        'stop' {
+            if(!(Test-Path -LiteralPath $Lock)){Write-Host 'Aucun traitement ColorShift actif.';break}
+            $data=Get-Content -LiteralPath $Lock -Raw | ConvertFrom-Json
+            $workerId=[int]$data.pid
+            $script=Join-Path $Root 'scripts\local_runner.py'
+            $proc=Get-CimInstance Win32_Process -Filter "ProcessId=$workerId"
+            if($proc -and $proc.CommandLine -and $proc.CommandLine.IndexOf($script,[StringComparison]::OrdinalIgnoreCase) -ge 0 -and $proc.Name -ieq 'python.exe'){
+                Invoke-Checked "$env:WINDIR\System32\taskkill.exe" @('/PID',"$workerId",'/T','/F')
+                Write-Host 'Traitement ColorShift arrete.'
+            } elseif($proc) {
+                Write-Host 'PID reutilise ou non identifiable : aucun autre processus arrete.'
+            } else {Write-Host 'Verrou obsolete.'}
+            Remove-Item -LiteralPath $Lock -Force -ErrorAction SilentlyContinue
+        }
+        'update' {
+            Require-Idle
+            $git=Require-Git;Require-Clean $git
+            Invoke-Checked $git @('pull','--ff-only','origin','main')
+            Write-Host 'Code mis a jour. Relancer INSTALLATION.bat si les dependances changent.'
+        }
+        'report' {
+            Require-Idle
+            $report=Join-Path $Local 'latest.json'
+            if(!(Test-Path -LiteralPath $report)){throw 'Aucun rapport local. Lancer un test.'}
+            $data=Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+            if($data.status -eq 'STARTED'){throw 'Rapport incomplet.'}
+            $git=Require-Git;Require-Clean $git
+            Invoke-Checked $git @('pull','--ff-only','origin','main')
+            $head=& $git rev-parse HEAD; $remote=& $git rev-parse origin/main
+            if($head -ne $remote){throw 'Commits locaux non publies. Push automatique refuse.'}
+            $safe=[ordered]@{}
+            foreach($key in @('schema','mode','status','release','exit_code','duration_seconds','vehicle','views','bytes_raw','iou_min','edge_ssim_min','inliers_min','dino','lpips','compression')){
+                if($null -ne $data.PSObject.Properties[$key]){$safe[$key]=$data.$key}
+            }
+            New-Item -ItemType Directory -Force -Path 'diagnostics' | Out-Null
+            $json=$safe | ConvertTo-Json -Depth 4
+            [IO.File]::WriteAllText((Join-Path $Root 'diagnostics\windows-latest.json'),$json+[Environment]::NewLine,(New-Object Text.UTF8Encoding($false)))
+            Invoke-Checked $git @('add','--','diagnostics/windows-latest.json')
+            & $git diff --cached --quiet -- diagnostics/windows-latest.json
+            if($LASTEXITCODE -eq 0){Write-Host 'Rapport deja identique.';break}
+            if($LASTEXITCODE -ne 1){throw 'git diff a echoue.'}
+            Invoke-Checked $git @('commit','-m','Report local ColorShift diagnostic','--','diagnostics/windows-latest.json')
+            Invoke-Checked $git @('push','origin','HEAD:main')
+            Write-Host 'Rapport transmis. Aucun modele ni source transmis.'
+        }
+        'diagnostic' {
+            Configure-Environment
+            Invoke-Checked (Find-Blender) @('--disable-autoexec','-b','--python-exit-code','1','-P','scripts/gpu_probe.py')
+            Invoke-Checked $Py @('-c','import torch; print(torch.__version__); print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")')
+            Invoke-Checked $Py @('scripts/optimize.py','--check')
+        }
+    }
+    exit 0
+} catch {
+    Write-Host ("ERREUR: "+$_.Exception.Message) -ForegroundColor Red
+    exit 1
+}

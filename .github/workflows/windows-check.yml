@@ -1,0 +1,26 @@
+name: Windows script checks
+on:
+  push:
+    paths:
+      - '**.bat'
+      - 'scripts/**'
+      - '.github/workflows/windows-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - shell: powershell
+        run: |
+          $tokens=$null; $errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'scripts/windows.ps1'),[ref]$tokens,[ref]$errors) | Out-Null
+          if($errors.Count){$errors | Format-List; exit 1}
+      - run: pip install numpy opencv-python-headless scikit-image Pillow
+      - run: python -m compileall scripts
+      - run: python -m unittest discover -s tests -v

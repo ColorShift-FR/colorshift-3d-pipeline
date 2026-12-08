@@ -11,3 +11,6 @@ V0.3 : tests V0.2 relancés localement, 5/5 réussis. Scripts publiés avec sép
 - Test 48173106662 : contrôle dimensionnel franchi, neutral.blend créé. Rendu bloqué par Blender Ubuntu 4.0.2 compilé sans OpenImageDenoiser. Correctif : CS_DENOISE=0 uniquement pour le smoke test, défaut production inchangé. Journaux distincts par destination. Aucun score de fidélité obtenu.
 
 - Test 48173947459 : génération et rendu des 24 références réalisés, artefact 16222853481 disponible. Export GLB bloqué par NumPy absent dans Python 3.12 intégré à Blender Ubuntu, malgré NumPy présent dans Python 3.11 de la CI. Ajout python3-numpy et préflight dans Blender. Aucun GLB ni score de fidélité obtenu. Test de berline originale, pas BMW.
+
+- Test GitHub 48175086382 : succes reel du round-trip Blender sur berline generique. 24 vues, GLB brut 706748 octets, glTF-Validator 0 erreur, IoU min 1.0, SSIM contours min 0.8729061248583863 (echec seuil 0.90), inliers min 0.875. DINO/LPIPS/compression non mesures. Artefact 16223214336, retention 7 jours. Aucun modele BMW qualifie.
+- Adaptation Windows : Python 3.11 + PyTorch 2.8 CUDA 12.8, Blender 4.5 LTS, OptiX/CUDA, CLI Node local et KTX 4.4.2 verifie. Lancement supervise, arret cible, pull sans fusion forcee et rapport local explicite. CI Windows de syntaxe/tests, installation complete et GPU non executes ici.
