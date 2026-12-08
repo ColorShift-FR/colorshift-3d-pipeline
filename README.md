@@ -32,3 +32,5 @@ Voir [VEHICULES.md](VEHICULES.md). DEMARRER demande une identité précise ; IMP
 [GENERATION.md](GENERATION.md) : architectures PyTorch initialisées de zéro, entraînement local avec ENTRAINER.bat et données autorisées, aucun poids génératif tiers. Aucun corpus réel ni checkpoint entraîné fourni à ce stade.
 
 ENTRAINER.bat prépare désormais automatiquement un corpus procédural original et entraîne les deux modèles propres. Voir [GENERATION.md](GENERATION.md). Les véhicules réels restent dépendants d'un corpus autorisé distinct.
+
+AJOUTER_DONNEES.bat construit les exemples réels à partir de GLB autorisés, rend 24 vues et calcule une annotation volumétrique approximative. Voir GENERATION.md. Pour le premier essai, ENTRAINER.bat sans corpus réel crée automatiquement le corpus fictif.

@@ -78,14 +78,14 @@ def smoke():
         print(stage,'forward/backward OK',flush=True)
     print('Synthetic smoke only, no trained weights saved.',flush=True)
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--manifest',type=Path,default=None);p.add_argument('--epochs',type=int,default=10);p.add_argument('--batch',type=int,default=2);p.add_argument('--seed',type=int,default=42);p.add_argument('--stage',choices=['all','photo','mesh'],default='all');p.add_argument('--smoke',action='store_true');p.add_argument('--fresh',action='store_true');p.add_argument('--synthetic-count',type=int,default=60);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--manifest',type=Path,default=None);p.add_argument('--epochs',type=int,default=10);p.add_argument('--batch',type=int,default=2);p.add_argument('--seed',type=int,default=42);p.add_argument('--stage',choices=['all','photo','mesh'],default='all');p.add_argument('--smoke',action='store_true');p.add_argument('--fresh',action='store_true');p.add_argument('--synthetic-count',type=int,default=60);p.add_argument('--synthetic',action='store_true');a=p.parse_args()
     if a.smoke:smoke();return 0
     if a.epochs<1 or a.batch<1:raise ValueError('Invalid training settings')
     if not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
     print('GPU:',torch.cuda.get_device_name(0),flush=True)
     torch.manual_seed(a.seed);random.seed(a.seed);np.random.seed(a.seed)
     real=ROOT/'source/training/dataset.json'
-    manifest=a.manifest.resolve() if a.manifest else (real if real.is_file() else build(ROOT/f'source/training/synthetic-v1-{a.synthetic_count}',a.synthetic_count))
+    manifest=a.manifest.resolve() if a.manifest else (real if real.is_file() and not a.synthetic else build(ROOT/f'source/training/synthetic-v1-{a.synthetic_count}',a.synthetic_count))
     data=load_manifest(manifest)
     if data.get('origin')=='COLORSHIFT_SYNTHETIC':print('APPRENTISSAGE SYNTHETIQUE : aucune identite reelle apprise.',flush=True)
     else:print('APPRENTISSAGE CORPUS LOCAL : droits et identites sous responsabilite du verificateur.',flush=True)
