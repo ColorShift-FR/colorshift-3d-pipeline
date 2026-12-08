@@ -21,7 +21,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - run: sudo apt-get update && sudo apt-get install -y blender
+      - run: sudo apt-get update && sudo apt-get install -y blender python3-numpy
+      - run: blender -b --python-exit-code 1 --python-expr "import numpy; print(numpy.__version__)"
       - run: blender --version && pip install numpy opencv-python-headless scikit-image Pillow
       - run: npm install --no-save gltf-validator
       - run: python scripts/smoke_blender.py
