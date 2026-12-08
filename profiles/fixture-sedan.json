@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "Original sedan fixture (TEST ONLY)",
+  "dimension_source": "Synthetic fixture contract; not authentic vehicle dimensions",
+  "dimensions_m": {
+    "length": 4.794,
+    "width": 1.903,
+    "height": 1.433,
+    "wheelbase": 2.857
+  },
+  "wheels": [
+    "FL",
+    "FR",
+    "RL",
+    "RR"
+  ],
+  "axles": [
+    [
+      "FL",
+      "FR"
+    ],
+    [
+      "RL",
+      "RR"
+    ]
+  ],
+  "materials": [
+    "BodyPaint",
+    "RimPaint",
+    "Glass",
+    "Tire",
+    "Trim",
+    "Chrome",
+    "Lights",
+    "Interior"
+  ]
+}

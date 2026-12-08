@@ -2,7 +2,7 @@ import hashlib,json,sys
 from pathlib import Path
 
 def verify(source, manifest):
-    source=Path(source); manifest=Path(manifest); d=json.loads(manifest.read_text())
+    source=Path(source); manifest=Path(manifest); d=json.loads(manifest.read_text(encoding='utf-8-sig'))
     for key in ('author','url','license','sha256','proof','reviewer'):
         if not isinstance(d.get(key),str) or not d[key].strip(): raise ValueError('Missing license field '+key)
     if d['license'] not in ('CC0-1.0','CC-BY-4.0','CC-BY-3.0','commercial-explicit'): raise ValueError('Unsupported license')

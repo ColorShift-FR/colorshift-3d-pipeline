@@ -3,6 +3,7 @@ import argparse,hashlib,json,os,shutil,subprocess,sys,webbrowser
 from pathlib import Path
 from license_gate import verify
 from incidents import record,flush,classify
+from vehicle_profile import digest as profile_digest
 ROOT=Path(__file__).resolve().parents[1]
 FOLDER=ROOT/'source'
 URL='https://sketchfab.com/3d-models/bmw-m3-competition-g80-0550ac4d2a3846b3bb75370eb8ef84c1'
@@ -19,6 +20,9 @@ def run(source,mode):
     subprocess.run(['blender','--disable-autoexec','-b','--python-exit-code','1','-P',str(ROOT/'scripts/import_source.py'),'--',mode,str(source),str(FOLDER)],check=True)
 def main():
     FOLDER.mkdir(exist_ok=True)
+    profile=FOLDER/'profile.json'
+    if not profile.exists():shutil.copyfile(ROOT/'profiles/bmw-m3-g80.json',profile)
+    os.environ['CS_PROFILE']=str(profile.resolve())
     raw=FOLDER/'original.glb'; provenance=FOLDER/'provenance.json'; mapping=FOLDER/'mapping.json'
     if not raw.exists():
         expected=Path.home()/'Downloads'/'bmw_m3_competition_g80.glb'
@@ -59,7 +63,7 @@ def main():
     run(raw,'prepare')
     prepared=FOLDER/'prepared.blend';vehicle=FOLDER/'vehicle.blend'
     subprocess.run(['blender','--disable-autoexec','-b',str(prepared),'--python-exit-code','1','-P',str(ROOT/'scripts/prepare.py'),'--',str(vehicle)],check=True)
-    final={**data,'original_file':raw.name,'original_sha256':digest(raw),'mapping_sha256':digest(mapping),'sha256':digest(vehicle)}
+    final={**data,'original_file':raw.name,'original_sha256':digest(raw),'mapping_sha256':digest(mapping),'profile_sha256':profile_digest(profile),'sha256':digest(vehicle)}
     save(FOLDER/'license.json',final)
     verify(vehicle,FOLDER/'license.json')
     print('Source preparee. Lancer DEMARRER.bat pour produire des candidats. Publication toujours bloquee jusqu aux controles.')

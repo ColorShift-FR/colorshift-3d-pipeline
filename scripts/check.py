@@ -1,4 +1,6 @@
-import json,struct,sys,pathlib
+import json,struct,sys,pathlib,os
+from vehicle_profile import load
+profile=load(os.environ['CS_PROFILE'])
 p=pathlib.Path(sys.argv[1]); raw=p.read_bytes(); magic,version,length=struct.unpack_from('<4sII',raw)
 if (magic,version,length)!=(b'glTF',2,len(raw)): raise ValueError('Invalid GLB header')
 n,t=struct.unpack_from('<II',raw,12)
@@ -13,9 +15,9 @@ for mesh in meshes:
   check(prim.get('mode',4)==4,'non-triangle primitive'); count=d['accessors'][prim.get('indices',prim['attributes']['POSITION'])]['count']; check(count%3==0,'invalid triangle count'); tri+=count//3
  counts.append(tri)
 tri=sum(counts[o['mesh']] for o in nodes if 'mesh' in o); check(0<tri<=250000,'triangle count incl. instances')
-materials=[m.get('name') for m in d.get('materials',[])]; required=['BodyPaint','RimPaint','Glass','Tire','Trim','Chrome','Lights','Interior']
+materials=[m.get('name') for m in d.get('materials',[])]; required=profile['materials']
 for name in required: check(materials.count('CS_'+name)==1,'material '+name)
-for suffix in ['FL','FR','RL','RR']:
+for suffix in profile['wheels']:
  wheels=[n for n in nodes if n.get('name')=='CS_Wheel_'+suffix]
  check(len(wheels)==1 and 'mesh' not in wheels[0] and bool(wheels[0].get('children')),'wheel pivot '+suffix)
 check(any(e in d.get('extensionsUsed',[]) for e in ['KHR_draco_mesh_compression','EXT_meshopt_compression']),'compression missing')

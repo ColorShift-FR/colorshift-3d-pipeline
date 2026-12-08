@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "BMW M3 Competition G80 2021",
+  "dimension_source": "https://www.bmw.no/content/dam/bmw/marketNORDICS/common/Downloads/Kataloger/BMW_katalog_G80_G82_G83.pdf.asset.1652266565715.pdf",
+  "dimensions_m": {
+    "length": 4.794,
+    "width": 1.903,
+    "height": 1.433,
+    "wheelbase": 2.857
+  },
+  "wheels": [
+    "FL",
+    "FR",
+    "RL",
+    "RR"
+  ],
+  "axles": [
+    [
+      "FL",
+      "FR"
+    ],
+    [
+      "RL",
+      "RR"
+    ]
+  ],
+  "materials": [
+    "BodyPaint",
+    "RimPaint",
+    "Glass",
+    "Tire",
+    "Trim",
+    "Chrome",
+    "Lights",
+    "Interior"
+  ]
+}

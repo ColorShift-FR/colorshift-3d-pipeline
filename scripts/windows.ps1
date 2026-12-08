@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][ValidateSet('install','start','test','stop','update','report','diagnostic','import','qualify')][string]$Action)
+param([Parameter(Mandatory=$true)][ValidateSet('install','start','test','stop','update','report','diagnostic','import','qualify','importvehicle')][string]$Action)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $Root
@@ -190,11 +190,8 @@ try {
             }
             Configure-Environment
             Flush-Incidents
-            $mode='test'
-            if($Action -eq 'start' -and (Test-Path -LiteralPath 'source/vehicle.blend') -and (Test-Path -LiteralPath 'source/license.json')){
-                $mode='production'
-                if(!(Find-Ktx)){throw 'KTX absent. Lancer INSTALLATION.bat.'}
-            }
+            $mode='catalog'
+            if($Action -eq 'test'){$mode='test'}
             if($mode -eq 'test'){Write-Host 'Test technique : berline generique, PAS une BMW authentique.'}
             & $Py -u (Join-Path $Root 'scripts\local_runner.py') $mode
             $workerExit=$LASTEXITCODE
@@ -230,6 +227,12 @@ try {
             Require-Idle
             Configure-Environment
             & $Py -u (Join-Path $Root 'scripts\intake_bmw.py')
+            exit $LASTEXITCODE
+        }
+        'importvehicle' {
+            Require-Idle
+            Configure-Environment
+            & $Py -u (Join-Path $Root 'scripts\intake_vehicle.py')
             exit $LASTEXITCODE
         }
         'qualify' {

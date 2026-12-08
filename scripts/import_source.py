@@ -1,5 +1,5 @@
 """Import a user-acquired GLB; explicit semantic mapping, no invented geometry."""
-import bpy,sys,json,math
+import bpy,sys,json,math,os
 from pathlib import Path
 from mathutils import Vector,Matrix
 from math import pi
@@ -19,7 +19,10 @@ def group(names):
     if not isinstance(names,list) or not names or len(set(names))!=len(names):raise ValueError('Empty or repeated object group')
     by={o.name:o for o in objects}
     return [by[name] for name in names]
-roles=['BodyPaint','RimPaint','Glass','Tire','Trim','Chrome','Lights','Interior']
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from vehicle_profile import load
+profile=load(os.environ['CS_PROFILE'])
+roles=profile['materials']
 mats=sorted({m.name for o in objects for m in o.data.materials if m})
 if mode=='inspect':
     data=[]
@@ -28,7 +31,7 @@ if mode=='inspect':
     dump(folder/'inventory.json',dict(materials=mats,objects=data))
     mapping=folder/'mapping.json'
     if not mapping.exists():
-        dump(mapping,dict(reviewed=False,front_axis='',scale_to_length=False,body_width_objects=[],materials={m:'' for m in mats},canonical_materials={},wheels={k:dict(objects=[],tires=[]) for k in ('FL','FR','RL','RR')}))
+        dump(mapping,dict(reviewed=False,front_axis='',scale_to_length=False,body_width_objects=[],materials={m:'' for m in mats},canonical_materials={},wheels={k:dict(objects=[],tires=[]) for k in profile['wheels']}))
     bpy.ops.wm.save_as_mainfile(filepath=str(folder/'inspection.blend'))
     raise SystemExit(0)
 if mode!='prepare':raise ValueError('Unknown mode')
@@ -43,7 +46,7 @@ for o in list(s.objects):
     if o.type=='EMPTY':bpy.data.objects.remove(o,do_unlink=True)
 bpy.context.view_layer.update()
 lo,hi=bounds(objects)
-factor=4.794/(hi.x-lo.x) if mapping.get('scale_to_length') is True else 1.0
+factor=profile['dimensions_m']['length']/(hi.x-lo.x) if mapping.get('scale_to_length') is True else 1.0
 if not math.isfinite(factor) or factor<=0:raise ValueError('Invalid source length')
 transform=Matrix.Translation(Vector((-(lo.x+hi.x)/2,-(lo.y+hi.y)/2,-lo.z))*factor)@Matrix.Scale(factor,4)
 for o in objects:o.matrix_world=transform@o.matrix_world

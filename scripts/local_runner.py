@@ -2,11 +2,15 @@
 import argparse,json,os,subprocess,sys,time
 from pathlib import Path
 from incidents import record,flush,classify
+from vehicle_catalog import choose,command
 ROOT=Path(__file__).resolve().parents[1]
 LOCAL=ROOT/'local'
 def main():
-    p=argparse.ArgumentParser();p.add_argument('mode',choices=['test','production']);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('mode',choices=['test','production','catalog']);a=p.parse_args()
     os.chdir(ROOT);LOCAL.mkdir(exist_ok=True)
+    folder=choose() if a.mode=='catalog' else ROOT/'source'
+    if folder is None:return 2
+    if a.mode=='catalog':a.mode='production'
     lock=LOCAL/'worker.json'
     # Exclusive creation prevents concurrent launch. A stale lock is handled by the Windows stop script.
     try:
@@ -24,7 +28,7 @@ def main():
             env['CS_SMOKE_DIR']=str(out)
             cmd=[sys.executable,'-u','scripts/smoke_blender.py']
         else:
-            cmd=[sys.executable,'-u','scripts/run.py','--stage','all']
+            cmd=command(folder)
         print('ColorShift: '+a.mode+' / '+env.get('CS_DEVICE','CPU'),flush=True)
         result=subprocess.call(cmd,env=env)
         if a.mode=='test' and result!=0: record('worker','WORKER_FAILED')

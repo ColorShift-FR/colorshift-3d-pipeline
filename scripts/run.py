@@ -4,16 +4,22 @@ from pathlib import Path
 from license_gate import verify
 from reference_gate import seal,verify_reference
 from incidents import record,classify,validator_codes
+from vehicle_profile import load,digest
 ROOT=Path(__file__).resolve().parents[1]
 FIELDS=['iteration','parameter','bytes','iou_min','ssim_min','inliers_min','dino_min','lpips_max','accepted','status']
 def dominates(a,b):
     return b is None or all(x>=y for x,y in zip(a,b)) and any(x>y for x,y in zip(a,b))
 def main():
     os.chdir(ROOT)
-    p=argparse.ArgumentParser(); p.add_argument('--source',default='source/vehicle.blend'); p.add_argument('--license',default='source/license.json'); p.add_argument('--stage',choices=['photo','3d','all'],default='all'); p.add_argument('--reference',help='Accepted photo-stage directory, for --stage 3d'); args=p.parse_args()
+    p=argparse.ArgumentParser(); p.add_argument('--source',default='source/vehicle.blend'); p.add_argument('--license',default='source/license.json'); p.add_argument('--stage',choices=['photo','3d','all'],default='all'); p.add_argument('--profile',required=True,help='Vehicle dimensions and topology JSON'); p.add_argument('--reference',help='Accepted photo-stage directory, for --stage 3d'); args=p.parse_args()
+    profile_path=Path(args.profile).resolve()
+    profile=load(profile_path)
+    os.environ['CS_PROFILE']=str(profile_path)
     deadline=time.monotonic()+10800
     work=ROOT/'experiments'/'runs'/time.strftime('%Y%m%d-%H%M%S'); work.mkdir(parents=True,exist_ok=False)
+    print('Vehicle:',profile['name'],flush=True)
     print('Run directory:',work,flush=True)
+    shutil.copyfile(profile_path,work/'vehicle-profile.json')
     command_count=0
     stage='startup'
     def incident(code):
@@ -57,7 +63,8 @@ def main():
         log(row)
     try:
         stage='license'
-        verify(args.source,args.license)
+        evidence=verify(args.source,args.license)
+        if evidence.get('profile_sha256')!=digest(profile_path):raise ValueError('Source license manifest is not bound to selected vehicle profile')
         stage='startup'
         for exe in (('blender',) if args.stage=='photo' else ('blender','node')):
             if not shutil.which(exe): raise RuntimeError('Missing '+exe)
@@ -67,7 +74,7 @@ def main():
             anchor=work/'anchor'; blender(prepared,'render.py',anchor,{**os.environ,'CS_SAMPLES':'256','CS_RESOLUTION':'1024'})
             ref=None; best=None; stale=0
             for i,samples in enumerate([64,96,128,192,224,256]):
-                if stale>=5 or time.monotonic()>=deadline: break
+                if time.monotonic()>=deadline: break
                 row=dict(iteration=f'photo-{i}',parameter=f'samples:{samples}',accepted=False); candidate=work/f'photo-{i}'
                 try:
                     blender(prepared,'render.py',candidate,{**os.environ,'CS_SAMPLES':str(samples),'CS_RESOLUTION':'1024','CS_CAMERAS':str(anchor/'cameras.json')})
