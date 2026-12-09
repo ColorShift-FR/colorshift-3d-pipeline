@@ -10,7 +10,8 @@ from cs_v4_train import clone,Vehicles,score
 from cs_models import VIEWS
 from model3d.network import MeshV3
 from photo.network_v5 import PhotoV5,all_views,VERSION
-from photo.losses_v5 import appearance,angle_loss,view_quality
+from photo.losses_v5 import appearance,angle_loss,view_quality,target_quality
+from photo.perceptual_v5 import load_perceptual
 from photo.data_v5 import rgba,reference,exercises,real_tensors,self_exercises
 from train_colorshift import atomic_torch
 from cs_reference_download import save
@@ -20,6 +21,7 @@ from torch.utils.data import DataLoader
 ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'v5-weights'
 MODE='PHOTO_FIRST_WEAK_V5'
+METRICS_VERSION=2
 def calibrated(manifest,row,rng,device):
     targets=rng.sample(range(20),2)
     ref_indices=rng.sample([j for j in range(20) if j not in targets],rng.choice([2,4]))
@@ -27,10 +29,10 @@ def calibrated(manifest,row,rng,device):
     poses=torch.stack([pose_features(VIEWS20[j]) for j in ref_indices])[None].to(device)
     target=torch.stack([rgba(safe_path(manifest.parent,row['images'][VIEWS.index(VIEWS20[j])])) for j in targets]).to(device)
     return refs,poses,cameras(device)[targets][None],target
-def real_loss(model,ex,device):
+def real_loss(model,ex,device,perceptual=None):
     refs,poses,target,held=real_tensors(ex,device)
     with torch.no_grad():
-        guesses=all_views(model,refs,poses,resolution=128)[0]
+        guesses=F.interpolate(all_views(model,refs,poses,resolution=256)[0],size=(128,128),mode='bilinear',align_corners=False)
         j=min(range(20),key=lambda i:float(appearance(guesses[i:i+1],target[None],align=True)))
     pred=model(refs,cameras(device)[None,j:j+1],poses)[0]
     # Compare at native 256 when available; the canonical crop at native
@@ -38,25 +40,45 @@ def real_loss(model,ex,device):
     from shared.weak import canonical
     size=min(256,target.shape[-1])
     p=canonical(pred[0],size)[None];t=canonical(target,size)[None]
-    return appearance(p,t),refs,poses,target
+    loss=appearance(p,t)
+    metrics=target_quality(p,t)
+    if perceptual is not None:
+        lp,sim=perceptual(p,t)
+        loss=loss+.25*lp+.2*(1-sim)
+        metrics.update(lpips=float(lp.detach()),dino=float(sim.detach()))
+    return loss,refs,poses,target,metrics
 @torch.no_grad()
-def evaluate(model,manifest,rows,held,device):
-    model.eval();rng=random.Random(519);cal=[];q=[];real=[]
+def evaluate(model,manifest,rows,held,device,perceptual=None):
+    model.eval();rng=random.Random(519);cal=[];q=[];real=[];photo=[]
     for row in rows:
         refs,poses,cam,target=calibrated(manifest,row,rng,device)
         pred=model(refs,cam,poses)[0]
         cal.append(float(appearance(pred,target)+angle_loss(pred,target)))
-        q.append(view_quality(all_views(model,refs,poses,resolution=128)[0]))
     for ex in held:
-        loss,refs,poses,target=real_loss(model,ex,device)
-        real.append(float(loss))
-        q.append(view_quality(all_views(model,refs,poses,resolution=128)[0]))
-    return dict(calibrated_loss=sum(cal)/len(cal),heldout_loss=sum(real)/len(real) if real else None,heldout_groups=len({model_group(x[1]['group']) for x in held}),heldout_count=len(held),diversity=sum(x['diversity'] for x in q)/len(q),detail=sum(x['detail'] for x in q)/len(q),passed_fraction=sum(x['passed'] for x in q)/len(q))
+        loss,refs,poses,target,m=real_loss(model,ex,device,perceptual)
+        real.append(float(loss));photo.append(m)
+        q.append(view_quality(all_views(model,refs,poses,resolution=256)[0]))
+    def mean(rows,key,default=None):
+        return sum(x[key] for x in rows)/len(rows) if rows and all(key in x for x in rows) else default
+    return dict(metrics_version=METRICS_VERSION,calibrated_loss=sum(cal)/len(cal),
+                heldout_loss=sum(real)/len(real) if real else None,
+                heldout_groups=len({model_group(x[1]['group']) for x in held}),
+                heldout_count=len(held),diversity=mean(q,'diversity',0.),detail=mean(q,'detail',0.),
+                passed_fraction=mean(q,'passed',0.),iou=mean(photo,'iou'),
+                rgb_error=mean(photo,'rgb_error'),texture_ratio=mean(photo,'texture_ratio'),
+                lpips=mean(photo,'lpips'),dino=mean(photo,'dino'))
 def objective(m):
     return (0.25*m['calibrated_loss']+4*m['heldout_loss'] if m['heldout_loss'] is not None else m['calibrated_loss'])+2*(1-m['passed_fraction'])
 def ready(m):
     # Provisional proxy thresholds: not a claim of photorealism or identity.
-    return m['heldout_groups']>=2 and m['heldout_loss'] is not None and m['heldout_loss']<=.85 and m['passed_fraction']>=.8 and m['diversity']>=.035 and m['detail']>=.015
+    return (m.get('metrics_version')==METRICS_VERSION and m['heldout_groups']>=2
+            and m['heldout_loss'] is not None and m['heldout_loss']<=.85
+            and m['passed_fraction']>=.8 and m['diversity']>=.035 and m['detail']>=.015
+            and m.get('iou') is not None and m['iou']>=.70
+            and m.get('rgb_error') is not None and m['rgb_error']<=.18
+            and m.get('texture_ratio') is not None and .5<=m['texture_ratio']<=2.
+            and m.get('lpips') is not None and m['lpips']<=.25
+            and m.get('dino') is not None and m['dino']>=.75)
 def checkpoint(path,model,ds,cycle,metrics):
     atomic_torch(path,dict(version=VERSION,dataset=ds,stage='photo',origin='COLORSHIFT_RANDOM_INIT',weights=clone(model),cycle=cycle,metrics=metrics,training_mode=MODE))
 def load_photo(path,ds,device):
@@ -79,6 +101,7 @@ def main():
     if a.cycles<0 or not 1<=a.budget<=12 or a.pause<30:raise ValueError('Invalid limits')
     if not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
     WEIGHTS.mkdir(parents=True,exist_ok=True);device='cuda';torch.manual_seed(42)
+    perceptual=load_perceptual(device)
     init_preview()
     manifest=build_prior(PRIOR_ROOT,count=60,seed=2026,size=64);ds=digest(manifest);data=load_manifest(manifest)
     prior={s:[r for r in data['samples'] if r['split']==s] for s in ('train','validation','test')}
@@ -96,14 +119,14 @@ def main():
         best_path=WEIGHTS/'photo.pt'
         previous=None
         if best_path.is_file():
-            best,_=load_photo(best_path,ds,device);previous=evaluate(best,manifest,prior['validation'],val,device);del best
+            best,_=load_photo(best_path,ds,device);previous=evaluate(best,manifest,prior['validation'],val,device,perceptual);del best
         model.train();tasks=prior['train'].copy();rng.shuffle(tasks)
         steps=max(len(tr),24) if not tr else max(len(tr),48)
         for i in range(steps):
             opt.zero_grad(set_to_none=True)
             if tr:
                 ex=tr[i%len(tr)]
-                loss,*_=real_loss(model,ex,device);kind='photo reelle cachee' if ex[2] else 'auto-reconstruction visible'
+                loss,*_=real_loss(model,ex,device,perceptual);kind='photo reelle cachee' if ex[2] else 'auto-reconstruction visible'
             else:
                 refs,poses,cam,target=calibrated(manifest,tasks[i%len(tasks)],rng,device)
                 pred=model(refs,cam,poses)[0];loss=appearance(pred,target)+2*angle_loss(pred,target);kind='angles calibres fictifs'
@@ -117,10 +140,13 @@ def main():
             print(f'Photo V5 | {i+1}/{steps} | {kind} | perte {float(loss.detach()):.4f}',flush=True)
             dashboard(batch=i+1,batches=steps,train_loss=float(loss.detach()))
         dashboard(phase='VALIDATION')
-        metrics=evaluate(model,manifest,prior['validation'],val,device)
+        metrics=evaluate(model,manifest,prior['validation'],val,device,perceptual)
         checkpoint(WEIGHTS/'working.pt',model,ds,cycle,metrics)
         accepted=previous is None or objective(metrics)<objective(previous)
         if accepted:checkpoint(best_path,model,ds,cycle,metrics)
+        elif best_path.is_file():
+            best,old_cycle=load_photo(best_path,ds,device)
+            checkpoint(best_path,best,ds,old_cycle,previous);del best
         # Preview current candidate even if not promoted. Never send collapsed
         # views to geometry, including the diagnostic gallery.
         mesh=None
@@ -145,22 +171,22 @@ def main():
             from cs_models import mesh_loss
             mesh.train();mopt=torch.optim.AdamW(mesh.parameters(),lr=5e-5);used=0
             for refs,poses,_,vox in loader:
-                views=all_views(retained,refs.to(device),poses.to(device),resolution=128)
+                views=all_views(retained,refs.to(device),poses.to(device),resolution=256)
                 if not view_quality(views[0])['passed']:continue
                 mopt.zero_grad(set_to_none=True);l=mesh_loss(mesh(views),vox.to(device));l.backward();mopt.step();used+=1
             # Measure generated-view geometry on untouched procedural validation.
             mesh.eval();values=[]
             with torch.no_grad():
                 for refs,poses,_,vox in DataLoader(Vehicles(manifest,data['samples'],'validation'),batch_size=1):
-                    v=all_views(retained,refs.to(device),poses.to(device),resolution=128)
+                    v=all_views(retained,refs.to(device),poses.to(device),resolution=256)
                     if not view_quality(v[0])['passed']:continue
                     p=mesh(v).sigmoid().cpu()>.5;t=vox>.5
                     values.append(float((p&t).sum()/(p|t).sum().clamp_min(1)))
-            candidate_mesh=dict(version=VERSION,dataset=ds,stage='mesh',origin='COLORSHIFT_RANDOM_INIT',weights=clone(mesh),photo_cycle=photo_cycle,validation_iou=sum(values)/len(values) if values else 0.)
+            candidate_mesh=dict(metrics_version=METRICS_VERSION,version=VERSION,dataset=ds,stage='mesh',origin='COLORSHIFT_RANDOM_INIT',weights=clone(mesh),photo_cycle=photo_cycle,validation_iou=sum(values)/len(values) if values else 0.)
             atomic_torch(mesh_work,candidate_mesh)
             if used and len(values)>=4 and candidate_mesh['validation_iou']>=.60:
                 previous_mesh=torch.load(mesh_path,map_location='cpu',weights_only=True) if mesh_path.is_file() else {}
-                if previous_mesh.get('photo_cycle')!=photo_cycle or candidate_mesh['validation_iou']>=previous_mesh.get('validation_iou',0):atomic_torch(mesh_path,candidate_mesh)
+                if previous_mesh.get('metrics_version')!=METRICS_VERSION or previous_mesh.get('photo_cycle')!=photo_cycle or candidate_mesh['validation_iou']>=previous_mesh.get('validation_iou',0):atomic_torch(mesh_path,candidate_mesh)
                 else:mesh.load_state_dict(previous_mesh['weights'])
             else:mesh=None
             if retained is not model:
@@ -171,7 +197,7 @@ def main():
         save(WEIGHTS/'report.json',dict(version=VERSION,cycle=cycle,metrics=metrics,accepted=accepted,photo_ready=ready(retained_metrics),candidate_photo_ready=ready(metrics),qualified=False))
         preview(model,mesh,val[0] if val else (next((x for x in tr if x[2]),None)),manifest,prior['validation'][0],device,'Cycle '+str(cycle)+' — '+('Photo retenue' if accepted else 'Photo non promue')+' — '+('3D en adaptation' if mesh is not None else '3D suspendue'))
         dashboard(force=True,phase='CYCLE_DONE',stage='photo',decision='ACCEPTED' if accepted else 'REJECTED',validation_loss=objective(metrics),photo_heldout=metrics['heldout_loss'],photo_diversity=metrics['diversity'],photo_detail=metrics['detail'],photo_heldout_groups=metrics['heldout_groups'],photo_gate='PASSED' if ready(retained_metrics) else 'BLOCKED')
-        print('Validation Photo V5 : '+str(metrics)+' | 3D '+('autorisee' if ready(metrics) else 'bloquee'),flush=True)
+        print('Validation Photo V5 : '+str(metrics)+' | 3D '+('autorisee' if ready(retained_metrics) else 'bloquee'),flush=True)
         del mesh
         if a.cycles and run>=a.cycles:break
         time.sleep(max(a.pause,600) if status in ('RATE_LIMITED','OFFLINE','COLLECTION_ERROR','EXHAUSTED','CACHE_FULL') else a.pause)
