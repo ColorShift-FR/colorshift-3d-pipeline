@@ -13,6 +13,7 @@ from train_colorshift import model_for,epoch,atomic_torch
 from incidents import record,classify,flush
 from cs_real_observation import observe_once
 from cs_training_dashboard import update as dashboard
+from cs_curriculum import plan,loss_for_variant
 ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local/cs-weights'
 SCORER=1
@@ -81,12 +82,13 @@ def main():
     save(state_path,dict(scorer=SCORER,cycle=cycle,active=current.name,scores=baseline,status='RUNNING',dataset_origin=data.get('origin','REVIEWED_CUSTOM')))
     del models,meta;gc.collect();torch.cuda.empty_cache()
     done=0;pending_refs=False;accepted_count=0;rejected_count=0
+    stage_rejections={'photo':0,'mesh':0}
     while (not a.cycles or done<a.cycles) and (not a.patience or stale<a.patience or pending_refs):
         cycle+=1;done+=1
         stage='photo' if cycle%2 else 'mesh'
-        lr=[2e-4,1e-4,5e-5][(stale//2)%3]
-        dashboard(cycle=cycle,stage=stage,phase='TRAINING',epoch=1,epochs=1,batch=0,batches=None,decision='PENDING')
-        print(f'CYCLE {cycle} | {stage} | apprentissage et generation de nouveaux essais | lr={lr}',flush=True)
+        variant,lr=plan(stage,stage_rejections[stage])
+        dashboard(cycle=cycle,stage=stage,phase='TRAINING',epoch=1,epochs=1,batch=0,batches=None,decision='PENDING',variant=variant)
+        print(f'CYCLE {cycle} | {stage} | apprentissage et generation de nouveaux essais | variante={variant} | lr={lr}',flush=True)
         models,meta=load_pair(current,ds_hash,device)
         candidate=models[stage]
         torch.manual_seed(42000+cycle);torch.cuda.manual_seed_all(42000+cycle)
@@ -95,7 +97,7 @@ def main():
             train_set=ConcatDataset([train_set,NewExercises(cycle,stage)])
         loader=DataLoader(train_set,batch_size=a.batch,shuffle=True,num_workers=0)
         opt=torch.optim.AdamW(candidate.parameters(),lr=lr)
-        loss=epoch(candidate,loader,stage,device,opt,progress=f'Cycle {cycle} {stage}')
+        loss=epoch(candidate,loader,stage,device,opt,progress=f'Cycle {cycle} {stage}',candidate_loss=loss_for_variant(variant))
         del opt,loader,train_set
         dashboard(phase='VALIDATION',batch=0,batches=len([r for r in rows if r['split']=='validation']))
         new,details=evaluate(models['photo'],models['mesh'],manifest,rows,device)
@@ -109,20 +111,21 @@ def main():
             target=WEIGHTS/(ds_hash[:16]+'-auto-'+str(cycle)+'-'+uuid.uuid4().hex[:8]);target.mkdir()
             other='mesh' if stage=='photo' else 'photo'
             shutil.copyfile(current/(other+'.pt'),target/(other+'.pt'))
-            c=meta[stage];c['state_dict']={k:v.detach().cpu().clone() for k,v in candidate.state_dict().items()};c['reward_scores']=new;c['reward_cycle']=cycle;c['qualified']=False
+            c=meta[stage];c['state_dict']={k:v.detach().cpu().clone() for k,v in candidate.state_dict().items()};c['reward_scores']=new;c['reward_cycle']=cycle;c['candidate_variant']=variant;c['qualified']=False
             atomic_torch(target/(stage+'.pt'),c)
             save(target/'reward-report.json',dict(scorer=SCORER,cycle=cycle,scores=new,validation=details,qualified=False))
             save(WEIGHTS/'active.json',dict(folder=target.name,dataset_sha256=ds_hash))
-            current=target;baseline=new;stale=0;accepted_count+=1
+            current=target;baseline=new;stale=0;accepted_count+=1;stage_rejections[stage]=0
             print('ACCEPTE : nouveaux poids conserves.',flush=True)
         else:
-            stale+=1;rejected_count+=1;print('REJETE : retour aux meilleurs poids acceptes.',flush=True)
+            stale+=1;rejected_count+=1;stage_rejections[stage]+=1;print('REJETE : retour aux meilleurs poids acceptes.',flush=True)
         file=work/'scores.csv'
         with file.open('a',newline='',encoding='utf-8') as f:
             writer=csv.DictWriter(f,fieldnames=list(record_row))
             if f.tell()==0:writer.writeheader()
             writer.writerow(record_row)
-        save(state_path,dict(scorer=SCORER,cycle=cycle,active=current.name,scores=baseline,status='RUNNING',consecutive_rejections=stale,dataset_origin=data.get('origin','REVIEWED_CUSTOM')))
+        with (work/'candidate-variants.jsonl').open('a',encoding='utf-8') as f:f.write(json.dumps({'cycle':cycle,'stage':stage,'variant':variant,'lr':lr,'accepted':approved})+'\n')
+        save(state_path,dict(scorer=SCORER,cycle=cycle,active=current.name,scores=baseline,status='RUNNING',consecutive_rejections=stale,dataset_origin=data.get('origin','REVIEWED_CUSTOM'),candidate_variant=variant))
         dashboard(phase='CYCLE_DONE',scores=baseline,candidate=new,decision='ACCEPTED' if approved else 'REJECTED',accepted=accepted_count,rejected=rejected_count,consecutive_rejections=stale,train_loss=loss,batch=None,batches=None)
         del models,meta,candidate;gc.collect();torch.cuda.empty_cache()
         try:

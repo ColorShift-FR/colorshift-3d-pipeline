@@ -13,13 +13,13 @@ ROOT=Path(__file__).resolve().parents[1]
 def model_for(stage):return CSPhoto() if stage=='photo' else CSReconstruction()
 def loss_for(model,stage,batch):
     return photo_loss(model,*batch) if stage=='photo' else mesh_loss(model(batch[0]),batch[1])
-def epoch(model,loader,stage,device,optim=None,progress=None):
+def epoch(model,loader,stage,device,optim=None,progress=None,candidate_loss=None):
     total=0.;n=0;model.train(optim is not None)
     with torch.set_grad_enabled(optim is not None):
         for i,batch in enumerate(loader,1):
             batch=[x.to(device) for x in batch]
             if optim:optim.zero_grad(set_to_none=True)
-            loss=loss_for(model,stage,batch)
+            loss=candidate_loss(model,batch) if candidate_loss is not None and optim is not None else loss_for(model,stage,batch)
             if not torch.isfinite(loss):raise ValueError('Nonfinite training loss')
             if optim:
                 loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.0);optim.step()

@@ -5,7 +5,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from cs_training_dashboard import sanitize,render,update
 class DashboardTests(unittest.TestCase):
     def test_only_aggregate_fields(self):
-        d={'status':'RUNNING','phase':'TRAINING','cycle':2,'batch':5,'batches':10,'scores':{'photo':30.25,'mesh_reference':float('nan'),'secret':'private'},'path':'C:/Users/secret','token':'secret','names':['secret'],'stage':'secret'}
+        d={'status':'RUNNING','phase':'TRAINING','cycle':2,'batch':5,'batches':10,'scores':{'photo':30.25,'mesh_reference':float('nan'),'PRIVATE_SENTINEL_97':'private'},'path':'C:/Users/PRIVATE_SENTINEL_97','token':'secret','names':['secret'],'stage':'secret'}
         clean=sanitize(d);self.assertEqual(clean['scores'],{'photo':30.25})
         body=render(d,'2026-12-09 00:00:00','a'*40)
         self.assertIn('50.0 %',body);self.assertNotIn('secret',body);self.assertNotIn('nan',body)
