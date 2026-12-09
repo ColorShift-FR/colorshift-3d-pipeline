@@ -10,6 +10,8 @@ ENUMS={
     'phase':{'STARTUP','CORPUS','INITIAL_TRAINING','TRAINING','VALIDATION','TEST','OBSERVATION','CYCLE_DONE','FINISHED'},
     'stage':{'photo','mesh','both'},
     'focus':{'photo','both'},
+    'photo_architecture':{'FLOW_64'},
+    'observation_decision':{'ACCEPTED','REJECTED'},
     'observation_mode':{'NEW_REFERENCES','REHEARSAL'},
     'dataset':{'COLORSHIFT_SYNTHETIC','COLORSHIFT_REVIEWED_REAL','REVIEWED_CUSTOM'},
     'decision':{'ACCEPTED','REJECTED','PENDING'},
@@ -18,7 +20,7 @@ ENUMS={
 }
 COUNTS={'cycle','epoch','epochs','batch','batches','samples','references_seen','references_total','accepted','rejected','consecutive_rejections','elapsed_seconds','observation_pass'}
 SCORES={'photo','mesh_reference','mesh_generated'}
-LOSSES={'train_loss','validation_loss','observation_before','observation_after','observation_best'}
+LOSSES={'train_loss','validation_loss','observation_before','observation_after','observation_best','visual_before','visual_candidate','visual_best','flow_loss'}
 def number(v,lo,hi):
     return type(v) in (float,int) and math.isfinite(v) and lo<=v<=hi
 def sanitize(data):
@@ -53,7 +55,7 @@ def render(data,updated,rev):
     lines+=['', '### Scores de validation (sur 100)', '| Critère | Poids conservés | Dernier candidat |','|---|---:|---:|']
     for k,label in [('photo','Photo'),('mesh_reference','3D depuis références'),('mesh_generated','3D depuis images générées')]:
         lines.append(f"| {label} | {score('scores',k)} | {score('candidate',k)} |")
-    lines+=[f"Décision : { {'ACCEPTED':'Accepté','REJECTED':'Rejeté','PENDING':'En attente'}.get(d.get('decision'),'—') }",'',f"Corpus : {d.get('dataset','—')}. Scores expérimentaux, pas de qualification commerciale.",'', '### Observation des photos réelles (branche séparée)',f"État : {val('observation')}  ",f"Passe d’apprentissage : {val('observation_pass')} · {val('observation_mode')}  ",f"Photos examinées : {val('references_seen')} / {val('references_total')}  ",f"Perte avant / candidat : {val('observation_before')} / {val('observation_after')}  ",f"Perte conservée : {val('observation_best')}",'','### Autres mesures',f"Perte d'entraînement / validation initiale : {val('train_loss')} / {val('validation_loss')}",f"Test indépendant Photo / 3D référence / 3D générée : {score('test_scores','photo')} / {score('test_scores','mesh_reference')} / {score('test_scores','mesh_generated')}",'',f"Révision : `{rev}`",'','Actualisation au mieux toutes les 60 secondes pendant les étapes instrumentées, plus début et fin. Une date ancienne ne confirme pas que le PC fonctionne. Photos, fichiers 3D, poids, identités des références, chemins, secrets et journaux bruts restent locaux.']
+    lines+=[f"Décision : { {'ACCEPTED':'Accepté','REJECTED':'Rejeté','PENDING':'En attente'}.get(d.get('decision'),'—') }",'',f"Corpus : {d.get('dataset','—')}. Scores expérimentaux, pas de qualification commerciale.",'', '### Observation des photos réelles (branche séparée)',f"État : {val('observation')}  ",f"Passe d’apprentissage : {val('observation_pass')} · {val('observation_mode')}  ",f"Photos examinées : {val('references_seen')} / {val('references_total')}  ",f"Perte avant / candidat : {val('observation_before')} / {val('observation_after')}  ",f"Perte conservée (ancien modèle) : {val('observation_best')}",f"Architecture : {val('photo_architecture')}  ",f"Distance visuelle avant / candidat : {val('visual_before')} / {val('visual_candidate')}  ",f"Distance visuelle conservée (plus basse = meilleure selon ce proxy) : {val('visual_best')}  ",f"Perte flow : {val('flow_loss')} · Décision : {val('observation_decision')}","Distance visuelle = statistique expérimentale, pas une mesure d'identité ou de réalisme certifié.",'','### Autres mesures',f"Perte d'entraînement / validation initiale : {val('train_loss')} / {val('validation_loss')}",f"Test indépendant Photo / 3D référence / 3D générée : {score('test_scores','photo')} / {score('test_scores','mesh_reference')} / {score('test_scores','mesh_generated')}",'',f"Révision : `{rev}`",'','Actualisation au mieux toutes les 60 secondes pendant les étapes instrumentées, plus début et fin. Une date ancienne ne confirme pas que le PC fonctionne. Photos, fichiers 3D, poids, identités des références, chemins, secrets et journaux bruts restent locaux.']
     return '\n'.join(lines)+'\n'
 def send(body):
     return subprocess.run(['gh','issue','edit',str(ISSUE),'--repo',REPO,'--body',body],capture_output=True,encoding='utf-8',errors='replace',timeout=12,env={**os.environ,'GH_PROMPT_DISABLED':'1'}).returncode==0
