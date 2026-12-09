@@ -171,32 +171,93 @@ def collect(root,per_group=20,groups=None):
     print(f"PHOTOS : {len(catalog['photos'])} | incidents de collecte : {failed}",flush=True)
     print('CHEMIN : '+str(root),flush=True)
     return catalog
+def default_library():
+    return Path.home()/'Downloads'/'ColorShift-References'
+
+def find_library(selected):
+    """Resolve selected root, manifest, or a child directory; never silently use an unrelated library."""
+    p=Path(selected).expanduser().resolve()
+    if p.is_file():
+        if p.name!='references.json':return None
+        p=p.parent
+    if not p.is_dir():return None
+    for candidate in (p,*p.parents):
+        if (candidate/'references.json').is_file():return candidate
+    child=p/'ColorShift-References'
+    if (child/'references.json').is_file():return child
+    return None
+
+def verified_catalog_rows(root):
+    data=load_catalog(root);rows=[];bad=Counter();ids=set();hashes=set();groups={}
+    excluded=root/'excluded.txt'
+    blocked={s.strip() for s in excluded.read_text(encoding='utf-8-sig').splitlines() if s.strip()} if excluded.exists() else set()
+    for r in data['photos']:
+        if not isinstance(r,dict) or not all(isinstance(r.get(k),str) and r[k].strip() for k in ('id','name','group','split','file','sha256','author','license_url','source_page')):
+            bad['metadata_invalid']+=1;continue
+        if r['id'] in blocked:bad['excluded']+=1;continue
+        if r['split'] not in ('train','validation','test') or not license_id(r['license_url']) or license_id(r['license_url'])!=r.get('license') or r.get('camera')!='UNKNOWN' or r.get('identity_status')!='CATEGORY_LABEL_UNVERIFIED' or not trusted_url(r['source_page'],'commons.wikimedia.org'):
+            bad['metadata_invalid']+=1;continue
+        if r['id'] in ids or r['sha256'] in hashes:bad['duplicate']+=1;continue
+        group=r['group'].casefold()
+        if group in groups and groups[group]!=r['split']:raise ValueError('Reference group leakage')
+        p=(root/r['file']).resolve()
+        if not p.is_relative_to(root.resolve()) or not p.is_file():bad['missing_file']+=1;continue
+        try:
+            if sha(p)!=r['sha256']:bad['hash_mismatch']+=1;continue
+            with Image.open(p) as im:im.verify()
+        except (OSError,ValueError,Image.DecompressionBombError):bad['invalid_file']+=1;continue
+        ids.add(r['id']);hashes.add(r['sha256']);groups[group]=r['split'];rows.append(r)
+    return rows,bad
+
 def select_folder():
     from tkinter import Tk,filedialog
     root=Tk();root.withdraw();root.attributes('-topmost',True)
-    try:return filedialog.askdirectory(title='Choisir le dossier ColorShift-References')
+    try:return filedialog.askdirectory(title='Choisir le dossier contenant references.json',initialdir=str(default_library() if default_library().is_dir() else Path.home()/'Downloads'))
     finally:root.destroy()
 def register(root):
-    data=load_catalog(root)
-    if not data['photos']:raise ValueError('No references collected')
+    root=find_library(root)
+    if root is None:
+        print('CATALOGUE INTROUVABLE : selectionner le dossier ColorShift-References contenant references.json, et non un dossier vide.',flush=True)
+        print('Chemin habituel : '+str(default_library()),flush=True)
+        print('Si le fichier manque, relancer TELECHARGER_REFERENCES.bat.',flush=True)
+        return 2
+    print('Catalogue detecte : '+str(root/'references.json'),flush=True)
+    try:rows,bad=verified_catalog_rows(root)
+    except (OSError,ValueError,TypeError) as e:
+        print('CATALOGUE INVALIDE : '+type(e).__name__,flush=True);return 2
+    counts=Counter(r['split'] for r in rows)
+    print('Photos valides : '+str(len(rows))+' | '+json.dumps(dict(counts)),flush=True)
+    print('Fichiers ignores : '+json.dumps(dict(bad)),flush=True)
+    if not rows or not counts['train'] or not counts['validation']:
+        print('CORPUS INCOMPLET : des photos d entrainement et de validation distinctes sont necessaires. Relancer TELECHARGER_REFERENCES.bat.',flush=True)
+        return 2
     print('Les licences annoncees ne garantissent pas tous les droits ni la confidentialite. Verifier notamment personnes, plaques, identites et droits tiers. Les photos sont non calibrees ; elles servent seulement a une observation experimentale.')
     if input('Corpus verifie pour apprentissage et usage vise ? Taper OUI pour activer : ').strip()!='OUI':
         print('Non active. Les fichiers restent disponibles.');return 2
-    sa=any(r['license'].startswith('CC-BY-SA-') for r in data['photos'])
+    sa=any(r['license'].startswith('CC-BY-SA-') for r in rows)
     allow_sa=False
     if sa:
         print('CC BY-SA : usage commercial permis sous conditions, attribution et partage a l identique des adaptations le cas echeant. Pas de garantie concernant les poids ou sorties. Sans validation specifique ces photos restent exclues.')
         allow_sa=input('Conditions CC BY-SA verifiees et acceptees pour cet apprentissage ? OUI/non : ').strip()=='OUI'
-    approved=[r['id']+':'+r['sha256'] for r in data['photos'] if not r['license'].startswith('CC-BY-SA-') or allow_sa]
-    save(CONFIG,{'schema':1,'root':str(root.resolve()),'approved_for_observation':True,'allow_sharealike':allow_sa,'approved_files':approved})
-    print('Dossier actif : '+str(root.resolve()),flush=True);return 0
+    selected=[r for r in rows if not r['license'].startswith('CC-BY-SA-') or allow_sa]
+    counts=Counter(r['split'] for r in selected)
+    print('Corpus autorise : '+json.dumps(dict(counts)),flush=True)
+    if not counts['train'] or not counts['validation']:
+        print('CORPUS AUTORISE INCOMPLET : activation non modifiee.',flush=True);return 2
+    approved=[r['id']+':'+r['sha256'] for r in selected]
+    save(CONFIG,{'schema':1,'root':str(root),'approved_for_observation':True,'allow_sharealike':allow_sa,'approved_files':approved})
+    print('Dossier actif : '+str(root),flush=True);return 0
 def main():
     p=argparse.ArgumentParser();p.add_argument('action',choices=['download','register']);p.add_argument('--root',type=Path);p.add_argument('--per-group',type=int,default=20);a=p.parse_args()
     if a.action=='download':
-        root=a.root or Path.home()/'Downloads'/'ColorShift-References'
+        root=a.root or default_library()
         collect(root,a.per_group)
         return 0
-    chosen=str(a.root) if a.root else select_folder()
+    if a.root:chosen=str(a.root)
+    elif (default_library()/'references.json').is_file():
+        print('Dossier telecharge detecte : '+str(default_library()),flush=True)
+        chosen=str(default_library()) if input('Utiliser ce dossier ? [OUI/non] : ').strip().casefold() in ('','oui','o') else select_folder()
+    else:chosen=select_folder()
     if not chosen:return 2
     return register(Path(chosen))
 if __name__=='__main__':raise SystemExit(main())

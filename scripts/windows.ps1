@@ -199,7 +199,7 @@ try {
             if($mode -eq 'test'){Write-Host 'Test technique : berline generique, PAS une BMW authentique.'}
             & $Py -u (Join-Path $Root 'scripts\local_runner.py') $mode
             $workerExit=$LASTEXITCODE
-            if($workerExit -eq 2){Write-Host 'Publication bloquee : consulter les logs locaux.'}
+            if($workerExit -eq 2){if($mode -eq 'registerrefs'){Write-Host 'Activation non effectuee : consulter le diagnostic ci-dessus.'}else{Write-Host 'Publication bloquee : consulter les logs locaux.'}}
             exit $workerExit
         }
         'stop' {

@@ -6,25 +6,11 @@ from PIL import Image,ImageOps
 import torch
 from torch.utils.data import Dataset,DataLoader
 from cs_models import VERSION,IMAGE_SIZE,CSPhoto,text_tokens,photo_loss
-from cs_reference_download import CONFIG,ROOT,load_catalog,license_id,sha
+from cs_reference_download import CONFIG,ROOT,verified_catalog_rows
 from train_colorshift import atomic_torch
 
 def reference_rows(root):
-    data=load_catalog(root);rows=[];ids=set();hashes=set();groups={}
-    excluded=root/'excluded.txt'
-    blocked={s.strip() for s in excluded.read_text(encoding='utf-8-sig').splitlines() if s.strip()} if excluded.exists() else set()
-    for r in data['photos']:
-        if r.get('id') in blocked:continue
-        if not all(isinstance(r.get(k),str) and r[k].strip() for k in ('id','name','group','split','file','sha256','author','license_url','source_page')):continue
-        if r['split'] not in ('train','validation','test') or license_id(r['license_url'])!=r.get('license'):continue
-        if r.get('camera')!='UNKNOWN' or r.get('identity_status')!='CATEGORY_LABEL_UNVERIFIED':continue
-        if r['id'] in ids or r['sha256'] in hashes:continue
-        group=r['group'].casefold()
-        if group in groups and groups[group]!=r['split']:raise ValueError('Reference group leakage')
-        p=(root/r['file']).resolve()
-        if not p.is_relative_to(root.resolve()) or not p.is_file() or sha(p)!=r['sha256']:continue
-        ids.add(r['id']);hashes.add(r['sha256']);groups[group]=r['split'];rows.append(r)
-    return rows
+    return verified_catalog_rows(root)[0]
 
 class RealPhotos(Dataset):
     def __init__(self,root,rows):self.root=root;self.rows=rows

@@ -3,6 +3,8 @@ on:
   push:
     paths:
       - 'scripts/cs_*.py'
+      - 'scripts/local_runner.py'
+      - 'neural_tests/test_reference_download.py'
       - 'scripts/train_colorshift.py'
       - 'scripts/generate_vehicle.py'
       - '.github/workflows/own-models.yml'
