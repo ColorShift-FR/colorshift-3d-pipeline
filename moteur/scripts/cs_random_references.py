@@ -18,8 +18,8 @@ CACHE=HOME/'learning-cache'
 STATE=AUTO/'collection.json'
 MAX_PHOTOS=6000
 MAX_TRIES=24
-TRAINING_FILTER_VERSION=6
-MASK_METHOD='MASKRCNN_COCO_V1'
+TRAINING_FILTER_VERSION=7
+MASK_METHOD='MASKRCNN_COCO_HR_V1'
 # Reject clearly unsuitable subjects, not the mere mention of a show or parking.
 TRAINING_BAD_TITLE=re.compile(r'\b(interior|dashboard|wreck|crash|render|screenshot|collage|advertisement|scale model|toy car|engine bay)\b',re.I)
 
@@ -52,6 +52,7 @@ def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1,priority=Non
         anchor=rng.choice(items)
         same=[r for r in items if r['group_id']==anchor['group_id'] and r['id']!=anchor['id']]
         rng.shuffle(same)
+        same.sort(key=lambda r:max(r.get('width',0),r.get('height',0))>=2400,reverse=True)
         pools[split_for(g)].append([anchor]+same[:per_group-1])
     for pool in pools.values():rng.shuffle(pool)
     if priority in pools:
@@ -193,7 +194,7 @@ def review_legacy_masks(state,detector,cache=CACHE,limit=12):
         ok,reason,_=detector.inspect([source])[0]
         if ok:
             target,quality=detector.results.pop(str(source))
-            path=cache/(record['id']+'-instance-v6.png')
+            path=cache/(record['id']+'-instance-v7.png')
             temp=path.with_suffix('.tmp');target.save(temp,format='PNG');temp.replace(path)
             record.update(weak_mask=path.name,weak_mask_sha256=sha(path),weak_mask_quality=quality,
                           training_annotation='APPROXIMATE_INSTANCE_SINGLE_VIEW',
@@ -210,7 +211,7 @@ def collect_round(budget=8):
     state=read_state()
     if migrate_filter(state):
         save(STATE,state)
-        print('Filtre apprentissage V6 : segmentation automobile ; anciennes references a revalider ; exclusions utilisateur conservees.',flush=True)
+        print('Filtre apprentissage V7 : segmentation automobile ; anciennes references a revalider ; exclusions utilisateur conservees.',flush=True)
     detector=None
     if any(r.get('weak_mask_quality',{}).get('mask_method')!=MASK_METHOD and r.get('mask_review_version')!=TRAINING_FILTER_VERSION for r in state['records']):
         detector=TrainingFilter()
