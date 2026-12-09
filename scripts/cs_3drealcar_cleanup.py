@@ -1,15 +1,18 @@
-"""Permanent reviewed selection of at most 20 exterior photographs of the user's local 3DRealCar 0-200 batch."""
+"""Permanent automatic or reviewed selection of at most 20 exterior photographs of the user's local 3DRealCar 0-200 batch."""
 import argparse,hashlib,json,math,os,re,stat,time
 from pathlib import Path
 import numpy as np
 from PIL import Image,ImageOps
 from cs_3drealcar_inventory import OUT,save
+from cs_cleanup_detector import VehicleDetector,DETECTOR
+from collections import Counter
 
 SCAN=re.compile(r'^20\d{2}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}$')
 FRAME=re.compile(r'^frame_(\d+)\.(jpg|jpeg|png)$',re.I)
 MESHES={'export_refined.obj','textured_output.obj','texture_output.obj','export.obj'}
 MAX_KEEP=20
 PAGE_SIZE=20
+MIN_AUTO_KEEP=8
 
 def ordinary(p):
     try:
@@ -131,11 +134,13 @@ def validate_entry(folder,row):
         if camera.name!=side['name'] or not ordinary(camera) or not camera.is_file() or fingerprint(camera)!=side['sig']:raise ValueError('JSON modifie : '+name)
     elif camera.exists() or camera.is_symlink():raise ValueError('JSON non verifie : '+name)
 
-def apply(root,data):
-    if data.get('schema')!=2 or data.get('reviewed') is not True or str(root.resolve())!=data.get('root'):raise ValueError('Validation visuelle requise')
+def apply(root,data,detector=None):
+    manual=data.get('schema')==2 and data.get('reviewed') is True
+    auto=data.get('schema')==3 and data.get('automatic') is True and data.get('detector')==DETECTOR and detector is not None
+    if not (manual or auto) or str(root.resolve())!=data.get('root'):raise ValueError('Selection non autorisee')
     folder=root/data['scan'];verify_scope(root,folder)
     keep=data['keep'];remove=data['remove']
-    if not 1<=len(keep)<=MAX_KEEP:raise ValueError('Selection hors limite')
+    if not (MIN_AUTO_KEEP if auto else 1)<=len(keep)<=MAX_KEEP:raise ValueError('Selection hors limite')
     all_rows=keep+remove
     names=[r['name'] for r in all_rows]
     if len(set(names))!=len(names) or set(names)!={p.name for _,p in frames_in(folder)}:raise ValueError('Contenu du dossier modifie ; relancer analyse')
@@ -143,6 +148,11 @@ def apply(root,data):
     for r in all_rows:validate_entry(folder,r)
     for r in keep:
         if not technical_ok(photo(folder/r['name'])):raise ValueError('Photo retenue non valide')
+    if auto:
+        for i in range(0,len(keep),2):
+            paths=[folder/r['name'] for r in keep[i:i+2]]
+            checks=detector.inspect(paths)
+            if len(checks)!=len(paths) or not all(r[0] for r in checks):raise ValueError('Detection de verification non concluante')
     OUT.mkdir(parents=True,exist_ok=True)
     summary=dict(scan=folder.name,photos_kept=len(keep),photos_deleted=0,cameras_deleted=0,bytes_deleted=0,errors=0)
     with (OUT/'suppression-journal.jsonl').open('a',encoding='utf-8') as journal:
@@ -152,15 +162,70 @@ def apply(root,data):
                 validate_entry(folder,r)
                 p.unlink()
                 summary['photos_deleted']+=1;summary['bytes_deleted']+=r['sig'][0]
-                journal.write(json.dumps({'scan':folder.name,'file':p.name,'action':'deleted','policy':'reviewed_max20'})+'\n');journal.flush()
+                journal.write(json.dumps({'scan':folder.name,'file':p.name,'action':'deleted','policy':'automatic_max20' if auto else 'reviewed_max20'})+'\n');journal.flush()
                 if side:
                     p.with_suffix('.json').unlink()
                     summary['cameras_deleted']+=1;summary['bytes_deleted']+=side['sig'][0]
-                    journal.write(json.dumps({'scan':folder.name,'file':side['name'],'action':'deleted','policy':'reviewed_max20'})+'\n');journal.flush()
+                    journal.write(json.dumps({'scan':folder.name,'file':side['name'],'action':'deleted','policy':'automatic_max20' if auto else 'reviewed_max20'})+'\n');journal.flush()
             except (OSError,ValueError):
                 summary['errors']+=1
                 break
     return summary
+
+def automatic_plan(root,folder,rows,detector):
+    """No semantic fallback: if inference fails or too few views qualify, do not delete."""
+    verify_scope(root,folder)
+    eligible=[r for r in rows if r['technical_ok']]
+    rejects=Counter({'technical':len(rows)-len(eligible)})
+    for start in range(0,len(eligible),2):
+        batch=eligible[start:start+2]
+        decisions=detector.inspect([folder/r['name'] for r in batch])
+        if len(decisions)!=len(batch):raise ValueError('Resultats de detection incomplets')
+        for r,(ok,reason,confidence) in zip(batch,decisions):
+            r['semantic_ok']=bool(ok);r['detector_reason']=reason;r['detector_confidence']=float(confidence)
+            if not ok:rejects[reason]+=1
+        if (start+2)%100==0:print(f'  Detection : {min(start+2,len(eligible))}/{len(eligible)}',flush=True)
+    passing=[r for r in eligible if r['semantic_ok']]
+    chosen=select_candidates(passing)
+    rejects['redundant_or_limit']=len(passing)-len(chosen)
+    if len(chosen)<MIN_AUTO_KEEP:
+        return None,dict(status='SKIPPED_TOO_FEW_CONFIDENT_VIEWS',photos=len(rows),eligible=len(passing),selected=len(chosen),reasons=dict(rejects))
+    plan=approved_plan(root,folder,rows,chosen)
+    plan.update(schema=3,reviewed=False,automatic=True,detector=DETECTOR,quality_reasons=dict(rejects))
+    return plan,dict(status='READY',photos=len(rows),eligible=len(passing),selected=len(chosen),reasons=dict(rejects))
+
+def automatic_cleanup(root,folders,allow_delete):
+    # Load and verify the detector before any deletion. No network uploads.
+    detector=VehicleDetector()
+    OUT.mkdir(parents=True,exist_ok=True)
+    reports=[]
+    for index,folder in enumerate(folders,1):
+        if (OUT.parent/'worker.json').exists():
+            print('Entrainement detecte : arret du nettoyage.',flush=True);break
+        print(f'{index}/{len(folders)} | {folder.name}',flush=True)
+        try:
+            rows=analyse(folder)
+            data,report=automatic_plan(root,folder,rows,detector)
+            report['scan']=folder.name
+            if data:
+                save(OUT/'nettoyage-plan.json',data)
+                if allow_delete:
+                    report.update(apply(root,data,detector=detector))
+                    report['status']='PARTIAL_ERROR' if report['errors'] else 'CLEANED'
+            reports.append(report)
+            print(json.dumps(report,ensure_ascii=False),flush=True)
+        except (OSError,ValueError,RuntimeError) as e:
+            reports.append({'scan':folder.name,'status':'SKIPPED_ERROR','error':type(e).__name__})
+            print('Dossier interrompu : '+type(e).__name__,flush=True)
+            # If detection or storage is broken, abort rather than repeatedly attempt irreversible changes.
+            save(OUT/'nettoyage-bilan.json',{'scans':reports})
+            raise
+        save(OUT/'nettoyage-bilan.json',{'scans':reports})
+    cleaned=[r for r in reports if r.get('status')=='CLEANED']
+    total=sum(r.get('photos_deleted',0) for r in reports)
+    freed=sum(r.get('bytes_deleted',0) for r in reports)
+    print(f'BILAN : {len(cleaned)}/{len(folders)} dossiers nettoyes | {total} photos supprimees | {freed/1024**3:.2f} Gio liberes',flush=True)
+    return 0 if all(r.get('status') not in ('PARTIAL_ERROR','SKIPPED_ERROR') for r in reports) else 1
 
 def review(root,folders,allow_delete):
     import tkinter as tk
@@ -247,7 +312,7 @@ def review(root,folders,allow_delete):
     app.after(1,advance);app.mainloop()
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--delete',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--delete',action='store_true');p.add_argument('--review',action='store_true');a=p.parse_args()
     root=Path.home()/'Downloads'/'0-200'
     if (OUT.parent/'worker.json').exists():
         print('Arreter ColorShift avant le nettoyage.');return 2
@@ -256,7 +321,9 @@ def main():
     print(f'Dossier cible : {root} | {len(folders)} dossiers de scans reconnus',flush=True)
     if not folders:
         print('Aucun dossier horodate avec maillage reconnu ; aucun fichier supprime.');return 2
-    print('Selection technique puis validation visuelle obligatoire. Pas de detecteur semantique.',flush=True)
-    review(root,folders,a.delete)
-    return 0
+    if a.review:
+        review(root,folders,a.delete);return 0
+    print('MODE AUTOMATIQUE : '+('SUPPRESSION DEFINITIVE sans corbeille' if a.delete else 'ANALYSE sans suppression'),flush=True)
+    print('Maximum 20 photos ; dossiers insuffisamment fiables intacts. Aucun apprentissage pendant le tri.',flush=True)
+    return automatic_cleanup(root,folders,a.delete)
 if __name__=='__main__':raise SystemExit(main())

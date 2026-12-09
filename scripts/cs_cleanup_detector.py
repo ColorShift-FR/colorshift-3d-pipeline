@@ -1,0 +1,62 @@
+"""Local, non-generative object detector used only to gate irreversible photo cleanup."""
+import math
+from PIL import Image,ImageOps
+
+DETECTOR='FasterRCNN_MobileNet_V3_Large_FPN_COCO_V1'
+MIN_CONFIDENCE=.85
+OTHER_CONFIDENCE=.40
+VEHICLES={'car','truck','bus','motorcycle'}
+TARGETS={'car','truck'}
+
+def classify(boxes,labels,scores,categories,width,height):
+    """Conservative bounding-box proxy for one complete, dominant exterior vehicle."""
+    if width<=0 or height<=0:return False,'invalid_dimensions',0.
+    vehicles=[]
+    for box,label,score in zip(boxes,labels,scores):
+        if not math.isfinite(float(score)) or not all(math.isfinite(float(x)) for x in box):
+            raise ValueError('Nonfinite detector output')
+        if not 0<=int(label)<len(categories):raise ValueError('Invalid detector label')
+        kind=categories[int(label)]
+        if kind not in VEHICLES or score<OTHER_CONFIDENCE:continue
+        x1,y1,x2,y2=[float(x) for x in box]
+        x1,x2=x1/width,x2/width;y1,y2=y1/height,y2/height
+        w,h=x2-x1,y2-y1
+        if w<=0 or h<=0:continue
+        vehicles.append((float(score),kind,x1,y1,x2,y2,w*h))
+    if not vehicles:return False,'no_vehicle',0.
+    # Choose the largest detected vehicle, not a high-confidence background car.
+    main=max(vehicles,key=lambda v:v[-1])
+    score,kind,x1,y1,x2,y2,area=main
+    if kind not in TARGETS or score<MIN_CONFIDENCE:return False,'uncertain_vehicle',score
+    if min(x1,y1,1-x2,1-y2)<.025:return False,'possible_crop',score
+    if not .14<=area<=.80 or x2-x1<.32 or y2-y1<.24:return False,'vehicle_size',score
+    if abs((x1+x2)/2-.5)>.23 or abs((y1+y2)/2-.5)>.23:return False,'off_center',score
+    for v in vehicles:
+        if v is main:continue
+        # Reject substantial secondary vehicles, while allowing tiny distant background traffic.
+        if v[-1]>=max(.015,.07*area):return False,'multiple_vehicles',score
+    return True,'dominant_vehicle',score
+
+class VehicleDetector:
+    def __init__(self):
+        import torch
+        from torchvision.models.detection import fasterrcnn_mobilenet_v3_large_fpn,FasterRCNN_MobileNet_V3_Large_FPN_Weights
+        self.torch=torch
+        self.device='cuda' if torch.cuda.is_available() else 'cpu'
+        weights=FasterRCNN_MobileNet_V3_Large_FPN_Weights.COCO_V1
+        self.categories=weights.meta['categories']
+        self.transform=weights.transforms()
+        print('Filtre de qualite local : '+DETECTOR+' / '+self.device,flush=True)
+        self.model=fasterrcnn_mobilenet_v3_large_fpn(weights=weights,weights_backbone=None,min_size=640,max_size=960).eval().to(self.device)
+    def inspect(self,paths):
+        tensors=[];sizes=[]
+        for path in paths:
+            with Image.open(path) as im:
+                im=ImageOps.exif_transpose(im).convert('RGB')
+                im.thumbnail((1200,1200),Image.Resampling.LANCZOS)
+                sizes.append(im.size)
+                tensors.append(self.transform(im).to(self.device))
+        with self.torch.inference_mode():
+            result=self.model(tensors)
+        if len(result)!=len(paths):raise ValueError('Incomplete detector output')
+        return [classify(r['boxes'].cpu().tolist(),r['labels'].cpu().tolist(),r['scores'].cpu().tolist(),self.categories,*size) for r,size in zip(result,sizes)]
