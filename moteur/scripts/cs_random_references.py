@@ -84,9 +84,9 @@ def prioritize_carapi(candidates,attempted,limit=MAX_CARAPI_TRIES):
         group=model_group(row['group_id'])
         if group in seen:continue
         seen.add(group)
-        ident='carapi:'+group
+        ident='wikidata:'+group
         if ident not in attempted:
-            preferred.append(dict(id=ident,group_id=group,provider='CarAPI/Wikidata'))
+            preferred.append(dict(id=ident,group_id=group,provider='Wikidata/direct'))
         if len(preferred)>=limit:break
     return preferred+list(candidates)
 
@@ -257,6 +257,12 @@ def collect_round(budget=8):
     initialize()
     AUTO.mkdir(parents=True,exist_ok=True);CACHE.mkdir(parents=True,exist_ok=True)
     state=read_state()
+    if state.get('preferred_provider')!='WIKIDATA_DIRECT_V1':
+        # The previous host's DNS failure must not delay the new direct route.
+        resume_carapi(state)
+        state['preferred_provider']='WIKIDATA_DIRECT_V1'
+        save(STATE,state)
+        print('Source prioritaire : Wikidata direct (sans serveur CarAPI).',flush=True)
     if migrate_filter(state):
         save(STATE,state)
         print('Filtre apprentissage V7 : segmentation automobile ; anciennes references a revalider ; exclusions utilisateur conservees.',flush=True)
@@ -284,7 +290,7 @@ def collect_round(budget=8):
     candidates=random_candidates(DB,attempted,731+int(state['round']),per_group=3,priority=priority,known_groups=val_pairs if priority=='validation' else known.get(priority,()),complete_groups=complete if priority=='validation' else ())
     if not candidates:return 'EXHAUSTED',valid_records(state)
     if carapi_available(state):candidates=prioritize_carapi(candidates,attempted)
-    else:print(f'CarAPI en pause reseau ({max(1,int((state["carapi_retry_after"]-time.time())/60)+1)} min restantes) ; CarImages actif.',flush=True)
+    else:print(f'Wikidata en pause reseau ({max(1,int((state["carapi_retry_after"]-time.time())/60)+1)} min restantes) ; CarImages actif.',flush=True)
     if detector is None:detector=TrainingFilter()
     blocked=blocked_ids()
     hashes={r['sha256'] for r in state['records']}
@@ -294,10 +300,10 @@ def collect_round(budget=8):
     state['round']+=1
     for row in candidates:
         attempt_id=str(row['id'])
-        is_carapi=row.get('provider')=='CarAPI/Wikidata'
+        is_carapi=row.get('provider')=='Wikidata/direct'
         if saved>=budget or len(state['records'])>=MAX_PHOTOS:break
         if is_carapi and not carapi_available(state):continue
-        print(('CarAPI prioritaire : ' if is_carapi else 'CarImages secours : ')+row['group_id'],flush=True)
+        print(('Wikidata direct prioritaire : ' if is_carapi else 'CarImages secours : ')+row['group_id'],flush=True)
         try:
             before=stats.copy()
             if is_carapi:
@@ -307,13 +313,13 @@ def collect_round(budget=8):
                     stats['carapi_http_'+str(exc.code)]+=1
                     if exc.code>=500 or exc.code in (401,403,407,408):
                         delay=pause_carapi(state)
-                        print('  CarAPI indisponible : '+provider_error_detail(exc)+f' ; pause {delay//60} min ; passage a CarImages.',flush=True)
-                    else:print('  CarAPI : '+provider_error_detail(exc),flush=True)
+                        print('  Wikidata indisponible : '+provider_error_detail(exc)+f' ; pause {delay//60} min ; passage a CarImages.',flush=True)
+                    else:print('  Wikidata : '+provider_error_detail(exc),flush=True)
                     continue
                 except (OSError,ValueError,RuntimeError) as exc:
                     stats['carapi_unavailable']+=1
                     delay=pause_carapi(state)
-                    print('  CarAPI indisponible : '+provider_error_detail(exc)+f' ; pause {delay//60} min ; passage a CarImages.',flush=True)
+                    print('  Wikidata indisponible : '+provider_error_detail(exc)+f' ; pause {delay//60} min ; passage a CarImages.',flush=True)
                     continue
                 resume_carapi(state)
                 if not resolved:
@@ -363,5 +369,5 @@ def collect_round(budget=8):
     rows=valid_records(state)
     save(AUTO/'collection-diagnostic.json',{'filter_version':TRAINING_FILTER_VERSION,'round':state['round'],'accepted':saved,'status':status,'carapi_retry_after':state.get('carapi_retry_after',0),'carapi_failures':state.get('carapi_failures',0),'reasons':dict(stats)})
     print('Motifs de rejet : '+json.dumps(dict(stats),ensure_ascii=False),flush=True)
-    print(f'CARAPI / CARIMAGES | +{saved} photos (CarAPI {stats["accepted_carapi"]}, CarImages {stats["accepted_carimages"]}) | {len(rows)} utilisables | {len(attempted)} candidates examinees',flush=True)
+    print(f'WIKIDATA / CARIMAGES | +{saved} photos (Wikidata {stats["accepted_carapi"]}, CarImages {stats["accepted_carimages"]}) | {len(rows)} utilisables | {len(attempted)} candidates examinees',flush=True)
     return status,rows
