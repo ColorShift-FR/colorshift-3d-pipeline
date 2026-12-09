@@ -54,12 +54,13 @@ class NewExercises(Dataset):
     def __len__(self):return len(self.items)
     def __getitem__(self,i):return self.items[i]
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--cycles',type=int,default=0,help='0: unlimited cycles; optional --patience limits rejections');p.add_argument('--patience',type=int,default=0,help='0: no plateau stop');p.add_argument('--batch',type=int,default=2);p.add_argument('--synthetic',action='store_true');p.add_argument('--manifest',type=Path);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--cycles',type=int,default=0,help='0: unlimited cycles; optional --patience limits rejections');p.add_argument('--patience',type=int,default=0,help='0: no plateau stop');p.add_argument('--batch',type=int,default=2);p.add_argument('--focus',choices=['both','photo'],default='both');p.add_argument('--synthetic',action='store_true');p.add_argument('--manifest',type=Path);a=p.parse_args()
     if a.cycles<0 or a.patience<0 or a.batch<1:raise ValueError('Invalid loop settings')
     if not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
     device='cuda';print('GPU:',torch.cuda.get_device_name(0),flush=True)
     print('MODE CONTINU : aucun arret sur plateau.' if a.patience==0 else f'Arret sur plateau apres {a.patience} rejets.',flush=True)
-    dashboard(phase='CORPUS',stage='both')
+    print('PRIORITE PHOTO : poids 3D conserves, controle de non-regression maintenu.' if a.focus=='photo' else 'Alternance Photo / 3D.',flush=True)
+    dashboard(phase='CORPUS',stage='both',focus=a.focus)
     real=ROOT/'source/training/dataset.json'
     manifest=(a.manifest.resolve() if a.manifest else (real if real.is_file() and not a.synthetic else build(ROOT/'source/training/synthetic-v1-60',60)))
     data=load_manifest(manifest);rows=data['samples'];ds_hash=digest(manifest)
@@ -92,7 +93,7 @@ def main():
             dashboard(force=True,status='DISK_LOW',phase='FINISHED',stage='both',scores=baseline,batch=None,batches=None)
             return 0
         cycle+=1;done+=1
-        stage='photo' if cycle%2 else 'mesh'
+        stage='photo' if a.focus=='photo' or cycle%2 else 'mesh'
         variant,lr=plan(stage,stage_rejections[stage])
         dashboard(cycle=cycle,stage=stage,phase='TRAINING',epoch=1,epochs=1,batch=0,batches=None,decision='PENDING',variant=variant)
         print(f'CYCLE {cycle} | {stage} | apprentissage et generation de nouveaux essais | variante={variant} | lr={lr}',flush=True)

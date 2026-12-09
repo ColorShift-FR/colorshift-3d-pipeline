@@ -1,11 +1,11 @@
 """Incremental, isolated real-photo observation. No fabricated camera poses or geometry."""
-import hashlib,json,random
+import hashlib,json,random,traceback
 from pathlib import Path
 import numpy as np
-from PIL import Image,ImageOps
+from PIL import Image,ImageOps,ImageDraw
 import torch
 from torch.utils.data import Dataset,DataLoader
-from cs_models import VERSION,IMAGE_SIZE,CSPhoto,text_tokens,photo_loss
+from cs_models import VERSION,IMAGE_SIZE,CSPhoto,text_tokens,photo_loss,sample_photo
 from cs_reference_download import CONFIG,ROOT,verified_catalog_rows
 from train_colorshift import atomic_torch
 from cs_training_dashboard import update as dashboard
@@ -38,6 +38,47 @@ def measure(model,loader,device):
     if not n:raise ValueError('Empty reference validation')
     return total/n
 
+def row_key(row):return row['id']+':'+row['sha256']
+
+def balanced_rows(rows,limit,seed):
+    """Sample across distinct model groups; all inputs must already be approved train rows."""
+    rng=random.Random(seed);pools={}
+    for row in sorted(rows,key=row_key):pools.setdefault(row['group'],[]).append(row)
+    groups=sorted(pools);rng.shuffle(groups)
+    for group in groups:rng.shuffle(pools[group])
+    chosen=[]
+    while groups and len(chosen)<limit:
+        for group in list(groups):
+            if len(chosen)>=limit:break
+            chosen.append(pools[group].pop())
+            if not pools[group]:groups.remove(group)
+    return chosen
+
+def observation_batch(rows,seen,limit,attempt):
+    unseen=[r for r in rows if row_key(r) not in seen]
+    old=[r for r in rows if row_key(r) in seen]
+    new=balanced_rows(unseen,limit,42000+attempt)
+    replay=balanced_rows(old,limit,52000+attempt)
+    # Once every new photo has been examined, continue rehearsing approved references.
+    # No held-out validation or test photo is supplied to the optimizer.
+    return new,replay
+
+@torch.inference_mode()
+def preview(model,train,folder,device):
+    """Samples from noise with unknown camera, never loads reference pixels for output."""
+    selected=balanced_rows(train,4,2701)
+    if not selected:return
+    cell=256;canvas=Image.new('RGB',(cell*2,(cell+42)*2),(235,235,235));draw=ImageDraw.Draw(canvas)
+    model.eval()
+    for i,r in enumerate(selected):
+        out=sample_photo(model,text_tokens(r['name'])[None].to(device),torch.zeros((1,4),device=device),seed=8011+i,steps=40)[0]
+        rgb=(out[:3].permute(1,2,0).clamp(0,1).cpu().numpy()*255).round().astype(np.uint8)
+        x=(i%2)*cell;y=(i//2)*(cell+42)
+        canvas.paste(Image.fromarray(rgb,'RGB').resize((cell,cell),Image.Resampling.BICUBIC),(x,y))
+        draw.text((x+4,y+cell+4),str(r['name'])[:32],fill=(20,20,20))
+        draw.text((x+4,y+cell+20),'Generated draft - unverified',fill=(20,20,20))
+    temp=folder/'apercu-photo.tmp.png';canvas.save(temp);temp.replace(folder/'apercu-photo.png')
+
 def observe_once(base_folder,device='cuda',limit=32,batch=2):
     if not CONFIG.is_file():return 'NO_LIBRARY'
     config=json.loads(CONFIG.read_text(encoding='utf-8'))
@@ -67,40 +108,48 @@ def observe_once(base_folder,device='cuda',limit=32,batch=2):
         if c.get('architecture')!=VERSION or c.get('origin')!='COLORSHIFT_RANDOM_INIT' or c.get('stage')!='photo':raise ValueError('Invalid ColorShift base weights')
         model.load_state_dict(c['state_dict'],strict=True)
         state={'architecture':VERSION,'library_key':key,'seen':[],'history':[],'validation_ids':[r['id']+':'+r['sha256'] for r in sorted(val,key=lambda r:r['id'])[:32]],'qualified':False}
-    key_for=lambda r:r['id']+':'+r['sha256']
+    key_for=row_key
     seen=set(state['seen'])
-    dashboard(observation='RUNNING',references_seen=len(seen),references_total=len(train))
-    # Round-robin across vehicle groups to avoid learning only one car first.
-    pools={}
-    for r in sorted(train,key=lambda r:r['id']):
-        if key_for(r) not in seen:pools.setdefault(r['group'],[]).append(r)
-    new=[]
-    while pools and len(new)<limit:
-        for group in list(pools):
-            if len(new)>=limit:break
-            new.append(pools[group].pop(0))
-            if not pools[group]:del pools[group]
-    if not new:return 'NO_NEW_PHOTOS'
+    attempt=len(state['history'])+1
+    stale=0
+    for entry in reversed(state['history']):
+        if entry.get('accepted'):break
+        stale+=1
+    new,replay=observation_batch(train,seen,limit,attempt)
+    if not new and not replay:return 'WAITING_FOR_DATA'
+    mode='NEW_REFERENCES' if new else 'REHEARSAL'
+    lr=[5e-5,2e-5,1e-5,5e-6][(stale//2)%4]
+    dashboard(observation='RUNNING',references_seen=len(seen),references_total=len(train),observation_pass=attempt,observation_mode=mode)
+    print(f'OBSERVATION PHOTO : passe {attempt} | {mode} | nouvelles {len(new)} | rappel {len(replay)} | lr={lr}',flush=True)
     val_lookup={key_for(r):r for r in val}
     if not all(k in val_lookup for k in state['validation_ids']):raise ValueError('Fixed observation validation changed')
     chosen_val=[val_lookup[k] for k in state['validation_ids']]
-    replay=[r for r in train if key_for(r) in seen]
-    random.Random(len(seen)+42).shuffle(replay)
-    train_loader=DataLoader(RealPhotos(root,new+replay[:limit]),batch_size=batch,shuffle=True,num_workers=0)
+    train_loader=DataLoader(RealPhotos(root,new+replay),batch_size=batch,shuffle=True,num_workers=0,generator=torch.Generator().manual_seed(92000+attempt))
     val_loader=DataLoader(RealPhotos(root,chosen_val),batch_size=batch,shuffle=False,num_workers=0)
     model.to(device);before=measure(model,val_loader,device);model.train()
     original={k:v.detach().cpu().clone() for k,v in model.state_dict().items()}
-    opt=torch.optim.AdamW(model.parameters(),lr=5e-5)
-    for data in train_loader:
+    opt=torch.optim.AdamW(model.parameters(),lr=lr)
+    torch.manual_seed(72000+attempt)
+    if device=='cuda':torch.cuda.manual_seed_all(72000+attempt)
+    for step,data in enumerate(train_loader,1):
         opt.zero_grad(set_to_none=True);loss=photo_loss(model,*[x.to(device) for x in data])
         if not torch.isfinite(loss):raise ValueError('Nonfinite reference training loss')
         loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.0);opt.step()
+        if step==len(train_loader) or step%max(1,len(train_loader)//10)==0:dashboard(batch=step,batches=len(train_loader))
     after=measure(model,val_loader,device);accepted=after<before-1e-5
     state['state_dict']={k:v.detach().cpu().clone() for k,v in model.state_dict().items()} if accepted else original
     state['seen']=sorted(seen|{key_for(r) for r in new})
-    state['history'].append({'new_photos':len(new),'replay':min(len(replay),limit),'before_loss':before,'candidate_loss':after,'accepted':accepted})
+    state['history'].append({'new_photos':len(new),'replay':len(replay),'before_loss':before,'candidate_loss':after,'accepted':accepted,'pass':attempt,'mode':mode,'lr':lr})
     atomic_torch(path,state)
     dashboard(references_seen=len(state['seen']),references_total=len(train),observation_before=before,observation_after=after,observation_best=after if accepted else before)
     print(f"OBSERVATION PHOTO : {len(state['seen'])}/{len(train)} images examinees | perte {before:.6f} -> {after:.6f} | "+('ACCEPTE' if accepted else 'REJETE'),flush=True)
     print('Poids observation isoles : pas de promotion vers IA multivue ni 3D.',flush=True)
-    return 'MORE_PHOTOS' if len(state['seen'])<len(train) else 'ALL_SEEN'
+    if accepted or not (folder/'apercu-photo.png').is_file():
+        try:
+            if not accepted:model.load_state_dict(original,strict=True)
+            preview(model,train,folder,device)
+            print('Apercu genere localement : local/reference-observation/apercu-photo.png',flush=True)
+        except Exception as exc:
+            print('Apercu non disponible : '+type(exc).__name__,flush=True)
+            if isinstance(exc,torch.cuda.OutOfMemoryError):torch.cuda.empty_cache()
+    return 'MORE_PHOTOS' if len(state['seen'])<len(train) else 'REHEARSAL'

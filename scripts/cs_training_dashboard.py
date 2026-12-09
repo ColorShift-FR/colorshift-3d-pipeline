@@ -9,12 +9,14 @@ ENUMS={
     'status':{'RUNNING','STOPPED','FAILED','PLATEAU','CYCLES_COMPLETE','COMPLETE','WAITING','DISK_LOW'},
     'phase':{'STARTUP','CORPUS','INITIAL_TRAINING','TRAINING','VALIDATION','TEST','OBSERVATION','CYCLE_DONE','FINISHED'},
     'stage':{'photo','mesh','both'},
+    'focus':{'photo','both'},
+    'observation_mode':{'NEW_REFERENCES','REHEARSAL'},
     'dataset':{'COLORSHIFT_SYNTHETIC','COLORSHIFT_REVIEWED_REAL','REVIEWED_CUSTOM'},
     'decision':{'ACCEPTED','REJECTED','PENDING'},
     'variant':{'silhouette','robust_views','standard'},
-    'observation':{'NO_LIBRARY','NOT_APPROVED','LIBRARY_UNAVAILABLE','WAITING_FOR_DATA','MORE_PHOTOS','ALL_SEEN','NO_NEW_PHOTOS','BLOCKED','RUNNING'},
+    'observation':{'NO_LIBRARY','NOT_APPROVED','LIBRARY_UNAVAILABLE','WAITING_FOR_DATA','MORE_PHOTOS','ALL_SEEN','NO_NEW_PHOTOS','BLOCKED','RUNNING','REHEARSAL'},
 }
-COUNTS={'cycle','epoch','epochs','batch','batches','samples','references_seen','references_total','accepted','rejected','consecutive_rejections','elapsed_seconds'}
+COUNTS={'cycle','epoch','epochs','batch','batches','samples','references_seen','references_total','accepted','rejected','consecutive_rejections','elapsed_seconds','observation_pass'}
 SCORES={'photo','mesh_reference','mesh_generated'}
 LOSSES={'train_loss','validation_loss','observation_before','observation_after','observation_best'}
 def number(v,lo,hi):
@@ -42,7 +44,7 @@ def render(data,updated,rev):
     labels={'RUNNING':'En cours','STOPPED':'Arrêté','FAILED':'Erreur','PLATEAU':'Plateau atteint','CYCLES_COMPLETE':'Cycles terminés','COMPLETE':'Terminé','WAITING':'En attente','DISK_LOW':'Arrêt de protection : espace disque insuffisant'}
     phases={'STARTUP':'Démarrage','CORPUS':'Préparation du corpus','INITIAL_TRAINING':'Apprentissage initial','TRAINING':'Entraînement','VALIDATION':'Évaluation','TEST':'Test indépendant','OBSERVATION':'Observation de photos réelles','CYCLE_DONE':'Cycle terminé','FINISHED':'Fin de session'}
     stage={'photo':'Photo','mesh':'3D','both':'Photo + 3D'}.get(d.get('stage'),'—')
-    lines=['## ColorShift — apprentissage des IA',f"**État : {labels.get(d.get('status'),'En attente')}**  ",f"Dernière mesure locale : **{updated} UTC**  ",f"Phase : {phases.get(d.get('phase'),'—')} · IA : {stage}",'', '### Progression', '| Indicateur | Valeur |','|---|---:|',f"| Cycle | {val('cycle')} |",f"| Variante testée | {val('variant')} |",f"| Époque | {val('epoch')} / {val('epochs')} |"]
+    lines=['## ColorShift — apprentissage des IA',f"**État : {labels.get(d.get('status'),'En attente')}**  ",f"Dernière mesure locale : **{updated} UTC**  ",f"Phase : {phases.get(d.get('phase'),'—')} · IA : {stage}",'', '### Progression', '| Indicateur | Valeur |','|---|---:|',f"| Cycle | {val('cycle')} |",f"| Priorité | { {'photo':'Photo','both':'Photo + 3D'}.get(d.get('focus'),'—') } |",f"| Variante testée | {val('variant')} |",f"| Époque | {val('epoch')} / {val('epochs')} |"]
     if d.get('batches',0)>0 and d.get('batch',0)<=d['batches']:
         pct=100*d.get('batch',0)/d['batches'];bar='█'*int(pct/5)+'░'*(20-int(pct/5))
         lines.append(f"| Progression de la phase | {bar} {pct:.1f} % |")
@@ -51,7 +53,7 @@ def render(data,updated,rev):
     lines+=['', '### Scores de validation (sur 100)', '| Critère | Poids conservés | Dernier candidat |','|---|---:|---:|']
     for k,label in [('photo','Photo'),('mesh_reference','3D depuis références'),('mesh_generated','3D depuis images générées')]:
         lines.append(f"| {label} | {score('scores',k)} | {score('candidate',k)} |")
-    lines+=[f"Décision : { {'ACCEPTED':'Accepté','REJECTED':'Rejeté','PENDING':'En attente'}.get(d.get('decision'),'—') }",'',f"Corpus : {d.get('dataset','—')}. Scores expérimentaux, pas de qualification commerciale.",'', '### Observation des photos réelles (branche séparée)',f"État : {val('observation')}  ",f"Photos examinées : {val('references_seen')} / {val('references_total')}  ",f"Perte avant / candidat : {val('observation_before')} / {val('observation_after')}  ",f"Perte conservée : {val('observation_best')}",'','### Autres mesures',f"Perte d'entraînement / validation initiale : {val('train_loss')} / {val('validation_loss')}",f"Test indépendant Photo / 3D référence / 3D générée : {score('test_scores','photo')} / {score('test_scores','mesh_reference')} / {score('test_scores','mesh_generated')}",'',f"Révision : `{rev}`",'','Actualisation au mieux toutes les 60 secondes pendant les étapes instrumentées, plus début et fin. Une date ancienne ne confirme pas que le PC fonctionne. Photos, fichiers 3D, poids, identités des références, chemins, secrets et journaux bruts restent locaux.']
+    lines+=[f"Décision : { {'ACCEPTED':'Accepté','REJECTED':'Rejeté','PENDING':'En attente'}.get(d.get('decision'),'—') }",'',f"Corpus : {d.get('dataset','—')}. Scores expérimentaux, pas de qualification commerciale.",'', '### Observation des photos réelles (branche séparée)',f"État : {val('observation')}  ",f"Passe d’apprentissage : {val('observation_pass')} · {val('observation_mode')}  ",f"Photos examinées : {val('references_seen')} / {val('references_total')}  ",f"Perte avant / candidat : {val('observation_before')} / {val('observation_after')}  ",f"Perte conservée : {val('observation_best')}",'','### Autres mesures',f"Perte d'entraînement / validation initiale : {val('train_loss')} / {val('validation_loss')}",f"Test indépendant Photo / 3D référence / 3D générée : {score('test_scores','photo')} / {score('test_scores','mesh_reference')} / {score('test_scores','mesh_generated')}",'',f"Révision : `{rev}`",'','Actualisation au mieux toutes les 60 secondes pendant les étapes instrumentées, plus début et fin. Une date ancienne ne confirme pas que le PC fonctionne. Photos, fichiers 3D, poids, identités des références, chemins, secrets et journaux bruts restent locaux.']
     return '\n'.join(lines)+'\n'
 def send(body):
     return subprocess.run(['gh','issue','edit',str(ISSUE),'--repo',REPO,'--body',body],capture_output=True,encoding='utf-8',errors='replace',timeout=12,env={**os.environ,'GH_PROMPT_DISABLED':'1'}).returncode==0
