@@ -2,6 +2,9 @@ name: Validate candidate
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
+defaults:
+  run:
+    working-directory: moteur
 jobs:
   tests:
     runs-on: ubuntu-latest

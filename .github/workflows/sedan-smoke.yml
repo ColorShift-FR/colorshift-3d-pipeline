@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+defaults:
+  run:
+    working-directory: moteur
 jobs:
   smoke:
     runs-on: ubuntu-24.04
@@ -22,11 +25,11 @@ jobs:
         with:
           name: TEST-ONLY-sedan-smoke
           path: |
-            experiments/runs/sedan-smoke/*.log
-            experiments/runs/sedan-smoke/report.json
-            experiments/runs/sedan-smoke/*.dimensions.json
-            experiments/runs/sedan-smoke/TEST_ONLY_sedan.glb
-            experiments/runs/sedan-smoke/reference/
-            experiments/runs/sedan-smoke/candidate/
+            moteur/experiments/runs/sedan-smoke/*.log
+            moteur/experiments/runs/sedan-smoke/report.json
+            moteur/experiments/runs/sedan-smoke/*.dimensions.json
+            moteur/experiments/runs/sedan-smoke/TEST_ONLY_sedan.glb
+            moteur/experiments/runs/sedan-smoke/reference/
+            moteur/experiments/runs/sedan-smoke/candidate/
           retention-days: 7
           if-no-files-found: warn

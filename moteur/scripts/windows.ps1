@@ -1,10 +1,11 @@
 param([Parameter(Mandatory=$true)][ValidateSet('install','start','test','stop','update','report','diagnostic','import','qualify','importvehicle','train','adddata','downloadrefs','registerrefs','prepare3d')][string]$Action)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
+$Repo = Split-Path -Parent $Root
 Set-Location -LiteralPath $Root
-$Local = Join-Path $Root 'local'
+$Local = Join-Path $Repo 'local'
 $Lock = Join-Path $Local 'worker.json'
-$Py = Join-Path $Root '.venv\Scripts\python.exe'
+$Py = Join-Path $Repo '.venv\Scripts\python.exe'
 $IncidentStage='startup'
 $DependencyStamp=Join-Path $Local 'dependencies.sha256'
 $Expected = 'https://github.com/ColorShift-FR/colorshift-3d-pipeline.git'
@@ -129,7 +130,7 @@ function Require-Idle {
 function Require-Git {
     $git=Find-Exe 'git.exe' @("$env:ProgramFiles\Git\cmd\git.exe")
     if(!$git){throw 'Git absent. Installer Git for Windows.'}
-    if(!(Test-Path -LiteralPath (Join-Path $Root '.git'))){throw 'Ce dossier doit provenir de git clone, pas du ZIP.'}
+    if(!(Test-Path -LiteralPath (Join-Path $Repo '.git'))){throw 'Ce dossier doit provenir de git clone, pas du ZIP.'}
     $remote=& $git remote get-url origin
     if($LASTEXITCODE -ne 0 -or $remote -notin @($Expected,'https://github.com/ColorShift-FR/colorshift-3d-pipeline','git@github.com:ColorShift-FR/colorshift-3d-pipeline.git')){throw 'Remote inattendu. Aucun changement effectue.'}
     $branch=& $git branch --show-current
@@ -141,6 +142,8 @@ function Require-Clean([string]$Git) {
     if($LASTEXITCODE -ne 0 -or $changes){throw 'Modifications locales Git detectees. Sauvegarder manuellement avant synchronisation.'}
 }
 try {
+    . (Join-Path $Root 'scripts\layout.ps1')
+    Initialize-CSLayout $Root
     New-Item -ItemType Directory -Force -Path $Local | Out-Null
     switch($Action){
         'install' {
@@ -165,13 +168,14 @@ try {
             Configure-Environment
             $base=Find-BasePython
             if(!$base){throw 'Python 3.11 introuvable. Relancer apres installation.'}
-            if(!(Test-Path -LiteralPath $Py)){Invoke-Checked $base @('-m','venv','.venv')}
+            if(!(Test-Path -LiteralPath $Py)){Invoke-Checked $base @('-m','venv',(Join-Path $Repo '.venv'))}
+            Initialize-CSLayout $Root
             Invoke-Checked $Py @('-m','pip','install','--upgrade','pip')
             Invoke-Checked $Py @('-m','pip','install','torch==2.8.0','torchvision==0.23.0','--index-url','https://download.pytorch.org/whl/cu128')
             Invoke-Checked $Py @('-m','pip','install','-r','requirements.txt')
             $npm=Find-Exe 'npm.cmd' @("$env:ProgramFiles\nodejs\npm.cmd")
             if(!$npm){throw 'npm introuvable.'}
-            Invoke-Checked $npm @('install','--no-save','--package-lock=false','@gltf-transform/cli@4','gltf-validator')
+            Invoke-Checked $npm @('--prefix',$Root,'install','--no-save','--package-lock=false','@gltf-transform/cli@4','gltf-validator')
             Invoke-Checked $Py @('scripts/optimize.py','--check')
             if(!(Find-Ktx)){throw 'KTX introuvable. Ajouter le dossier bin de KTX au PATH, puis relancer.'}
             Invoke-Checked (Find-Ktx) @('--version')

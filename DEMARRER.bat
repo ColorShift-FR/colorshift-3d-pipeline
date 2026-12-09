@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\bootstrap.ps1" -Action start
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0moteur\scripts\bootstrap.ps1" -Action start
 set "CS_EXIT=%ERRORLEVEL%"
 echo Code de sortie: %CS_EXIT%
 pause

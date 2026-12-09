@@ -8,3 +8,10 @@ experiments/runs/
 
 local/
 package-lock.json
+
+# Junctions and private local runtime data (never committed).
+/moteur/local
+/moteur/source
+/moteur/.venv
+/moteur/experiments/runs
+/experiments/runs

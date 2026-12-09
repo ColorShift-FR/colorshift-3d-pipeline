@@ -1,11 +1,14 @@
 param([ValidateSet('start','test','update','import','qualify','importvehicle','train','adddata','downloadrefs','registerrefs','prepare3d')][string]$Action='start')
 $ErrorActionPreference='Stop'
 $Root=Split-Path -Parent $PSScriptRoot
-Set-Location -LiteralPath $Root
-$Local=Join-Path $Root 'local'
-$Py=Join-Path $Root '.venv\Scripts\python.exe'
+$Repo=Split-Path -Parent $Root
+Set-Location -LiteralPath $Repo
+$Local=Join-Path $Repo 'local'
+$Py=Join-Path $Repo '.venv\Scripts\python.exe'
 New-Item -ItemType Directory -Force -Path $Local | Out-Null
-if(Test-Path (Join-Path $Local 'worker.json')){Write-Host 'Arreter ColorShift avant une mise a jour.';exit 3}
+if(Test-Path (Join-Path $Local 'worker.json')){Write-Host 'Arreter ColorShift avant une mise a jour : moteur/outils/ARRETER.bat.';exit 3}
+. (Join-Path $Root 'scripts\layout.ps1')
+try{Initialize-CSLayout $Root}catch{Write-Host ('Rangement interrompu : '+$_.Exception.Message);exit 2}
 $env:Path=(@($env:Path,[Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User')) -join ';')
 $env:GIT_TERMINAL_PROMPT='0'
 $env:GCM_INTERACTIVE='Never'
@@ -47,6 +50,9 @@ if($LASTEXITCODE -ne 0){
         Write-Host "Version mise a jour : $target"
     }
 }
+# The updated layout code must be loaded after Git fast-forward.
+. (Join-Path $Root 'scripts\layout.ps1')
+try{Initialize-CSLayout $Root}catch{Write-Host ('Rangement interrompu : '+$_.Exception.Message);exit 2}
 if($Action -eq 'update'){exit 0}
 # New process loads the UPDATED implementation, never the old in-memory script.
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root 'scripts\windows.ps1') -Action $Action

@@ -2,19 +2,15 @@ name: ColorShift own neural models
 on:
   push:
     paths:
-      - 'scripts/cs_*.py'
-      - 'photo/**'
-      - 'model3d/**'
-      - 'shared/**'
-      - 'scripts/local_runner.py'
-      - 'neural_tests/test_reference_download.py'
-      - 'scripts/train_colorshift.py'
-      - 'scripts/generate_vehicle.py'
+      - 'moteur/**'
+      - '*.bat'
       - '.github/workflows/own-models.yml'
-      - 'neural_tests/**'
   workflow_dispatch:
 permissions:
   contents: read
+defaults:
+  run:
+    working-directory: moteur
 jobs:
   smoke:
     runs-on: ubuntu-latest

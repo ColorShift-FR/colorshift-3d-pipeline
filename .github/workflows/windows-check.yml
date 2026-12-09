@@ -2,15 +2,15 @@ name: Windows script checks
 on:
   push:
     paths:
-      - '**.bat'
-      - 'scripts/**'
-      - 'photo/**'
-      - 'model3d/**'
-      - 'shared/**'
+      - 'moteur/**'
+      - '*.bat'
       - '.github/workflows/windows-check.yml'
   workflow_dispatch:
 permissions:
   contents: read
+defaults:
+  run:
+    working-directory: moteur
 jobs:
   checks:
     runs-on: windows-latest
@@ -22,10 +22,12 @@ jobs:
       - shell: powershell
         run: |
           $tokens=$null; $errors=$null
-          foreach($file in @('scripts/windows.ps1','scripts/bootstrap.ps1')) {
+          foreach($file in @('scripts/windows.ps1','scripts/bootstrap.ps1','scripts/layout.ps1')) {
             [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $file),[ref]$tokens,[ref]$errors) | Out-Null
             if($errors.Count){$errors | Format-List; exit 1}
           }
+      - shell: powershell
+        run: ./tests/test_layout.ps1
       - run: pip install numpy opencv-python-headless scikit-image Pillow
       - run: python -m compileall scripts photo model3d shared
       - run: python -m unittest discover -s tests -v
