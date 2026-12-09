@@ -135,6 +135,9 @@ def live_metadata(filename,group,stats=None,training=False):
 def photo_extension(image,training=False):
     formats={'JPEG':'.jpg','PNG':'.png'}
     if training:formats.update({'WEBP':'.webp','AVIF':'.avif'})
+    # MPO is a set of JPEG views; use its primary image only, never treat
+    # the secondary frames as independently calibrated photographs.
+    if training and image.format=='MPO':return '.mpo'
     if getattr(image,'n_frames',1)!=1:return None
     return formats.get(image.format)
 

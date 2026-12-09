@@ -45,9 +45,14 @@ def reference_set(row,rows):
             if len(selected)==MAX_REFS:break
     return selected
 
+def reference_path(row):
+    # When a person is detected outside the vehicle crop, only the cutout
+    # is supplied to the model and gallery, never the uncropped background.
+    return Path(row['target'] if row.get('use_masked_reference') else row['path'])
+
 def real_input(row,device,rows=None):
     selected=reference_set(row,rows or [row])
-    refs=torch.stack([ref_tensor(Path(r['path'])) for r in selected])[None].to(device)
+    refs=torch.stack([ref_tensor(reference_path(r)) for r in selected])[None].to(device)
     target=image_tensor(Path(row['target'])).to(device)
     return refs,target
 
@@ -57,7 +62,7 @@ def show_preview(photo,mesh,rows,loader,device,status,anchor=None):
         if anchor is None:anchor=next((r for r in rows if r['split']=='train'),None)
         if anchor is not None:
             selected=reference_set(anchor,rows)
-            refs=torch.stack([ref_tensor(Path(r['path'])) for r in selected])[None].to(device)
+            refs=torch.stack([ref_tensor(reference_path(r)) for r in selected])[None].to(device)
             poses=torch.stack([pose_features(None,i==0) for i in range(len(selected))])[None].to(device)
             publish_preview(photo,mesh,refs,poses,anchor['group'],status+' — références catalogue, identité non vérifiée.',selected)
         else:

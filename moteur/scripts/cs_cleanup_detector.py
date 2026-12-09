@@ -51,6 +51,14 @@ def classify(boxes,labels,scores,categories,width,height,training=False):
         if v[-1]>=(max(.04,.40*area) if training else max(.015,.07*area)):return False,'multiple_vehicles',score
     return True,'dominant_vehicle',score
 
+def person_near_vehicle(box,persons):
+    """Reject people overlapping or near the expanded vehicle crop.
+    All coordinates normalized. Not a guarantee of anonymity.
+    """
+    if box is None:return bool(persons)
+    x,y,u,v=box;dx=.12*(u-x);dy=.12*(v-y)
+    return any(min(u+dx,b[2])>max(x-dx,b[0]) and min(v+dy,b[3])>max(y-dy,b[1]) for b in persons)
+
 class VehicleDetector:
     def __init__(self):
         import torch
@@ -82,6 +90,6 @@ class VehicleDetector:
             possible=[b for b,l,s in zip(boxes,labels,scores) if self.categories[l] in TARGETS and s>=(.50 if training else MIN_CONFIDENCE)]
             main=max(possible,key=lambda b:(b[2]-b[0])*(b[3]-b[1])) if possible else None
             box=[main[0]/w,main[1]/h,main[2]/w,main[3]/h] if main is not None and decision[0] else None
-            person=any(self.categories[l]=='person' and s>=.5 for l,s in zip(labels,scores))
-            details.append({'decision':decision,'box':box,'person_detected':person})
+            persons=[[b[0]/w,b[1]/h,b[2]/w,b[3]/h] for b,l,s in zip(boxes,labels,scores) if self.categories[l]=='person' and s>=.5]
+            details.append({'decision':decision,'box':box,'person_detected':bool(persons),'person_near_vehicle':person_near_vehicle(box,persons)})
         return details

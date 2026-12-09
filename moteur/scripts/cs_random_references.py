@@ -18,7 +18,7 @@ CACHE=HOME/'learning-cache'
 STATE=AUTO/'collection.json'
 MAX_PHOTOS=6000
 MAX_TRIES=24
-TRAINING_FILTER_VERSION=4
+TRAINING_FILTER_VERSION=5
 # Reject clearly unsuitable subjects, not the mere mention of a show or parking.
 TRAINING_BAD_TITLE=re.compile(r'\b(interior|dashboard|wreck|crash|render|screenshot|collage|advertisement|scale model|toy car|engine bay)\b',re.I)
 
@@ -36,7 +36,7 @@ def split_for(group):
     h=int(hashlib.sha256(model_group(group).encode('utf-8')).hexdigest()[:8],16)%10
     return 'validation' if h==8 else ('test' if h==9 else 'train')
 
-def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1):
+def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1,priority=None,known_groups=()):
     """Uniform random catalogue model groups; select one file per group per pass."""
     if limit<=0:return []
     if not 1<=per_group<=5:raise ValueError('Reference group limit')
@@ -53,6 +53,10 @@ def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1):
         rng.shuffle(same)
         pools[split_for(g)].append([anchor]+same[:per_group-1])
     for pool in pools.values():rng.shuffle(pool)
+    if priority in pools:
+        known=set(known_groups)
+        fresh=[r for group in pools[priority] if model_group(group[0]['group_id']) not in known for r in group[:1]]
+        if fresh:return fresh[:limit]
     result=[]
     # Ensure held-out examples are collected as well as training samples.
     order=('validation','train','test','train','train','train','train','train')
@@ -122,9 +126,12 @@ class TrainingFilter:
         result=[]
         for path,r in zip(paths,self.detector.inspect_details(paths,training=True)):
             ok,reason,confidence=r['decision']
-            if ok and r['person_detected']:ok=False;reason='person_detected'
+            if ok and r.get('person_near_vehicle',r['person_detected']):ok=False;reason='person_near_vehicle'
             if ok and r['box'] is not None:
-                try:self.results[str(path)]=cutout(path,r['box'])
+                try:
+                    image,quality=cutout(path,r['box'])
+                    quality['background_person_detected']=bool(r['person_detected'])
+                    self.results[str(path)]=(image,quality)
                 except (ValueError,RuntimeError) as e:ok=False;reason='uncertain_mask'
                 except Exception as e:
                     # GrabCut can throw cv2.error on degenerate initializations.
@@ -169,12 +176,16 @@ def collect_round(budget=8):
     state=read_state()
     if migrate_filter(state):
         save(STATE,state)
-        print('Filtre apprentissage V4 : anciens rejets automatiques reconsideres ; exclusions utilisateur conservees.',flush=True)
+        print('Filtre apprentissage V5 : anciens rejets automatiques reconsideres ; exclusions utilisateur conservees.',flush=True)
     if time.time()<state.get('retry_after',0):return 'RATE_LIMITED',valid_records(state)
     if shutil.disk_usage(CACHE).free<MIN_FREE:return 'DISK_LOW',valid_records(state)
     if len(state['records'])>=MAX_PHOTOS:return 'CACHE_FULL',valid_records(state)
     attempted=set(state['attempted'])
-    candidates=random_candidates(DB,attempted,731+int(state['round']),per_group=3)
+    usable=valid_records(state)
+    known={s:{model_group(r['group']) for r in usable if r['split']==s} for s in ('train','validation','test')}
+    priority='validation' if len(known['validation'])<2 else ('train' if len(known['train'])<2 else None)
+    if priority:print(f'Collecte prioritaire : {priority} ({len(known[priority])}/2 groupes distincts)',flush=True)
+    candidates=random_candidates(DB,attempted,731+int(state['round']),per_group=3,priority=priority,known_groups=known.get(priority,()))
     if not candidates:return 'EXHAUSTED',valid_records(state)
     detector=TrainingFilter()
     blocked=blocked_ids()
@@ -203,7 +214,7 @@ def collect_round(budget=8):
                     target,quality=detector.results.pop(str(p))
                     path=CACHE/(r['id']+'-weak.png')
                     temp=path.with_suffix('.tmp');target.save(temp,format='PNG');temp.replace(path)
-                    record={**r,'weak_mask':path.name,'weak_mask_sha256':sha(path),'weak_mask_quality':quality,'split':split_for(r['group']),'identity_status':'CATALOG_LABEL_UNVERIFIED','camera':'UNKNOWN','training_annotation':'APPROXIMATE_GRABCUT_SINGLE_VIEW','rights_status':'LICENSE_METADATA_ONLY'}
+                    record={**r,'weak_mask':path.name,'weak_mask_sha256':sha(path),'weak_mask_quality':quality,'use_masked_reference':bool(quality.get('background_person_detected')),'split':split_for(r['group']),'identity_status':'CATALOG_LABEL_UNVERIFIED','camera':'UNKNOWN','training_annotation':'APPROXIMATE_GRABCUT_SINGLE_VIEW','rights_status':'LICENSE_METADATA_ONLY'}
                     state['records'].append(record);hashes.add(h);seen.append(r['quality']['dhash']);saved+=1
                     print('  Photo retenue pour apprentissage (masque approximatif).',flush=True)
         except HTTPError as exc:
