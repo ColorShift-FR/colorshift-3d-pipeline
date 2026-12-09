@@ -36,8 +36,8 @@ class RandomPhotoTests(unittest.TestCase):
     def test_carapi_priority_and_attempt_dedup(self):
         rows=[dict(id='1',group_id='ford/focus/mk1'),dict(id='2',group_id='ford/focus/mk2'),dict(id='3',group_id='bmw/m3/e46')]
         plan=prioritize_carapi(rows,set())
-        self.assertEqual([r['id'] for r in plan],['carapi:ford/focus','carapi:bmw/m3','1','2','3'])
-        self.assertEqual(prioritize_carapi(rows,{'carapi:ford/focus'})[0]['id'],'carapi:bmw/m3')
+        self.assertEqual([r['id'] for r in plan],['wikidata:ford/focus','wikidata:bmw/m3','1','2','3'])
+        self.assertEqual(prioritize_carapi(rows,{'wikidata:ford/focus'})[0]['id'],'wikidata:bmw/m3')
         self.assertEqual(len(prioritize_carapi(rows,set(),limit=1)),4)
     def test_carapi_never_invents_generation(self):
         with tempfile.TemporaryDirectory() as d:
@@ -45,10 +45,10 @@ class RandomPhotoTests(unittest.TestCase):
             with sqlite3.connect(db) as c:
                 c.execute('CREATE TABLE photos (group_id TEXT, filename TEXT)')
                 c.execute('INSERT INTO photos VALUES (?,?)',('ford/focus/mk1','Ford Focus.jpg'))
-            row=dict(id='carapi:ford/focus',group_id='ford/focus')
-            with patch('cs_random_references.carapi_photo',return_value={'filename':'File:Ford_Focus.jpg','provider':'CarAPI/Wikidata'}):
+            row=dict(id='wikidata:ford/focus',group_id='ford/focus')
+            with patch('cs_random_references.carapi_photo',return_value={'filename':'File:Ford_Focus.jpg','provider':'Wikidata/direct'}):
                 self.assertEqual(resolve_carapi(row,db)['group_id'],'ford/focus/mk1')
-            with patch('cs_random_references.carapi_photo',return_value={'filename':'other.jpg','provider':'CarAPI/Wikidata'}):
+            with patch('cs_random_references.carapi_photo',return_value={'filename':'other.jpg','provider':'Wikidata/direct'}):
                 self.assertEqual(resolve_carapi(row,db)['group_id'],'ford/focus')
     def test_carapi_network_backoff(self):
         state={}
@@ -62,15 +62,31 @@ class RandomPhotoTests(unittest.TestCase):
         resume_carapi(state)
         self.assertTrue(carapi_available(state,6401))
         self.assertEqual(pause_carapi(state,6500),900)
-    def test_carapi_404_is_not_network_failure(self):
-        from urllib.error import HTTPError,URLError
-        from cs_carimages import carapi_photo,provider_error_detail
-        err=HTTPError('https://carapi.trustcar.info/getImage',404,'Not Found',{},None)
-        with patch('cs_carimages.json_endpoint',side_effect=err):
-            self.assertIsNone(carapi_photo('Ford','Focus'))
+    def test_direct_wikidata_exact_model_and_photo(self):
+        from cs_carimages import wikidata_photo
+        def claim(value,rank='normal'):
+            return dict(rank=rank,mainsnak=dict(datavalue=dict(value=value)))
+        entity=dict(labels={'en':{'value':'Ford Focus'}},aliases={},claims={
+            'P31':[claim({'id':'Q59773381'})],
+            'P18':[claim('Old.jpg','deprecated'),claim('Focus.jpg','preferred')]})
+        search={'search':[{'id':'Q209029'},{'id':'Q999'}]}
+        other=dict(labels={'en':{'value':'Ford Focus Mk I'}},aliases={},claims=entity['claims'])
+        result={'entities':{'Q209029':entity,'Q999':other}}
+        with patch('cs_carimages.wikidata_query',side_effect=[search,result]) as api:
+            self.assertEqual(wikidata_photo('Ford','Focus'),dict(filename='Focus.jpg',provider='Wikidata/direct',provider_reference='Q209029'))
+            self.assertEqual(api.call_args_list[0].kwargs['action'],'wbsearchentities')
+        with patch('cs_carimages.wikidata_query',side_effect=[search,{'entities':{'Q999':other}}]):
+            self.assertIsNone(wikidata_photo('Ford','Focus'))
+        with patch('cs_carimages.wikidata_query',side_effect=[search,{'entities':{'Q209029':entity,'Q999':entity}}]):
+            self.assertIsNone(wikidata_photo('Ford','Focus'))
+    def test_wikidata_network_error_and_no_results(self):
+        from urllib.error import URLError
+        from cs_carimages import wikidata_photo,provider_error_detail
+        with patch('cs_carimages.wikidata_query',return_value={'search':[]}):
+            self.assertIsNone(wikidata_photo('Ford','Focus'))
         err=URLError('certificate verify failed')
-        err.provider_host='carapi.trustcar.info'
+        err.provider_host='www.wikidata.org'
         self.assertIn('certificate verify failed',provider_error_detail(err))
-        self.assertIn('carapi.trustcar.info',provider_error_detail(err))
+        self.assertIn('www.wikidata.org',provider_error_detail(err))
         with patch('cs_carimages.json_endpoint',side_effect=err):
-            with self.assertRaises(URLError):carapi_photo('Ford','Focus')
+            with self.assertRaises(URLError):wikidata_photo('Ford','Focus')
