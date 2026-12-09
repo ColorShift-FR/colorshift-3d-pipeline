@@ -210,6 +210,11 @@ try {
             $proc=Get-CimInstance Win32_Process -Filter "ProcessId=$workerId"
             if($proc -and $proc.CommandLine -and $proc.CommandLine.IndexOf($script,[StringComparison]::OrdinalIgnoreCase) -ge 0 -and $proc.Name -ieq 'python.exe'){
                 Invoke-Checked "$env:WINDIR\System32\taskkill.exe" @('/PID',"$workerId",'/T','/F')
+                if($data.mode -eq 'train' -and (Test-Path -LiteralPath $Py)){
+                    $gh=Find-Gh
+                    if($gh){$env:Path=(Split-Path -Parent $gh)+';'+$env:Path}
+                    & $Py (Join-Path $Root 'scripts\cs_training_dashboard.py') stop
+                }
                 Write-Host 'Traitement ColorShift arrete.'
             } elseif($proc) {
                 Write-Host 'PID reutilise ou non identifiable : aucun autre processus arrete.'
@@ -224,7 +229,7 @@ try {
         }
         'report' {
             Require-Idle
-            Write-Host 'Aucun resultat envoye. Synchronisation des incidents uniquement.'
+            Write-Host 'Synchronisation des incidents uniquement. Le suivi de l apprentissage est automatique pendant ENTRAINER.'
             Flush-Incidents
         }
         'import' {

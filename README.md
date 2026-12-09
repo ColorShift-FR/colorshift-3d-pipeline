@@ -1,7 +1,7 @@
 # ColorShift — Photo et 3D
 Prototype multi-véhicules non qualifié. La BMW M3 Competition G80 est une référence de régression, pas une contrainte du moteur. Approche géométrie source conservée ; pas de reconstruction photo-only.
 ## Windows / RTX NVIDIA
-Voir [WINDOWS.md](WINDOWS.md). Cloner le depot prive puis lancer INSTALLATION.bat et DEMARRER.bat. Les autres commandes .bat gerent arret, test, diagnostic, mises a jour et remontee des incidents uniquement. Au demarrage, synchronisation fast-forward si nouvelle revision ; si hors ligne, utilisation de la derniere version locale. Resultats et journaux locaux uniquement ; incidents classes envoyes aux Issues privees via GitHub CLI, sans push du PC.
+Voir [WINDOWS.md](WINDOWS.md). Cloner le depot prive puis lancer INSTALLATION.bat et DEMARRER.bat. Les autres commandes .bat gerent arret, test, diagnostic, mises a jour et remontee des incidents uniquement. Au demarrage, synchronisation fast-forward si nouvelle revision ; si hors ligne, utilisation de la derniere version locale. Sources, poids, résultats détaillés et journaux locaux uniquement ; incidents classés et suivi agrégé de l'apprentissage envoyés aux Issues privées via GitHub CLI, sans push du PC.
 
 ## Installation
 Python 3.11+, Blender 4.x, Node.js, KTX-Software compatible, Git LFS. GPU recommandé pour les métriques. Les versions d'outils de compression et leur compatibilité restent à tester.
@@ -39,3 +39,6 @@ ENTRAINER.bat : apprentissage autonome avec points, alternance Photo/3D, conserv
 
 ## Références réelles
 [REFERENCES.md](REFERENCES.md) : TELECHARGER_REFERENCES.bat, ACTIVER_REFERENCES.bat, lecture progressive par ENTRAINER.bat dans une branche Photo à angle inconnu et checkpoints isolés. Les données 3D calibrées nécessitent une préparation distincte.
+
+## Suivi sur téléphone
+[Issue #6 — apprentissage des IA](https://github.com/ColorShift-FR/colorshift-3d-pipeline/issues/6) : ENTRAINER.bat actualise l'état, les scores agrégés, les cycles, l'observation et la progression au mieux toutes les 60 secondes pendant les étapes instrumentées, ainsi qu'au démarrage et à la fin. Le réseau n'est pas obligatoire : en cas d'échec, la session continue localement et retente aux prochains événements. Une date ancienne signale que l'état n'est plus confirmé. Aucun poids, photo, GLB, chemin, identité de référence, secret ou log brut transmis. L'authentification GitHub CLI existante doit autoriser l'édition de l'issue. ARRETER.bat signale l'arrêt si le worker est arrêté par cette commande. Aucun push ni historique de commits créé par le suivi.

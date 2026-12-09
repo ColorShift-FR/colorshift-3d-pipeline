@@ -8,6 +8,7 @@ from cs_models import CSPhoto,CSReconstruction,photo_loss,mesh_loss,sample_photo
 from cs_dataset import VehicleDataset,load_manifest,digest
 from cs_synthetic import build
 from incidents import record,flush,classify
+from cs_training_dashboard import update as dashboard
 ROOT=Path(__file__).resolve().parents[1]
 def model_for(stage):return CSPhoto() if stage=='photo' else CSReconstruction()
 def loss_for(model,stage,batch):
@@ -23,7 +24,9 @@ def epoch(model,loader,stage,device,optim=None,progress=None):
             if optim:
                 loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.0);optim.step()
             total+=float(loss.detach())*len(batch[0]);n+=len(batch[0])
-            if progress and (i==len(loader) or i%max(1,len(loader)//20)==0):print(f'{progress} | {i}/{len(loader)} ({100*i/len(loader):.0f}%)',flush=True)
+            if progress and (i==len(loader) or i%max(1,len(loader)//20)==0):
+                print(f'{progress} | {i}/{len(loader)} ({100*i/len(loader):.0f}%)',flush=True)
+                dashboard(stage=stage,batch=i,batches=len(loader))
     if not n:raise ValueError('Empty training split')
     return total/n
 def atomic_torch(path,data):
@@ -43,11 +46,13 @@ def train(manifest,epochs,batch,stage,device,seed,folder,resume=True):
     for i in range(start,epochs):
         # Repeatable shuffling and noise schedule per epoch, including resumed runs.
         torch.manual_seed(seed+i);torch.cuda.manual_seed_all(seed+i)
+        dashboard(phase='INITIAL_TRAINING',stage=stage,epoch=i+1,epochs=epochs,batch=0,batches=len(loaders['train']))
         tr=epoch(model,loaders['train'],stage,device,opt,progress=f'{stage} epoch {i+1}/{epochs}')
         torch.manual_seed(seed+100000);torch.cuda.manual_seed_all(seed+100000)
         va=epoch(model,loaders['validation'],stage,device)
         history.append({'epoch':i+1,'train_loss':tr,'validation_loss':va})
         print(f'{stage} {i+1}/{epochs} | train {tr:.6f} | validation {va:.6f}',flush=True)
+        dashboard(train_loss=tr,validation_loss=va)
         if va<best:
             best=va;weights={k:v.detach().cpu().clone() for k,v in model.state_dict().items()}
         atomic_torch(resume_path,dict(architecture=VERSION,stage=stage,dataset_sha256=ds_hash,seed=seed,epoch=i+1,model=model.state_dict(),optimizer=opt.state_dict(),history=history,best=best,best_weights=weights))

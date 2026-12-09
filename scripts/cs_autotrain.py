@@ -12,6 +12,7 @@ from cs_rewards import evaluate,accept
 from train_colorshift import model_for,epoch,atomic_torch
 from incidents import record,classify,flush
 from cs_real_observation import observe_once
+from cs_training_dashboard import update as dashboard
 ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local/cs-weights'
 SCORER=1
@@ -56,9 +57,11 @@ def main():
     if a.cycles<0 or a.patience<0 or a.batch<1:raise ValueError('Invalid loop settings')
     if not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
     device='cuda';print('GPU:',torch.cuda.get_device_name(0),flush=True)
+    dashboard(phase='CORPUS',stage='both')
     real=ROOT/'source/training/dataset.json'
     manifest=(a.manifest.resolve() if a.manifest else (real if real.is_file() and not a.synthetic else build(ROOT/'source/training/synthetic-v1-60',60)))
     data=load_manifest(manifest);rows=data['samples'];ds_hash=digest(manifest)
+    dashboard(dataset=data.get('origin','REVIEWED_CUSTOM'),samples=len(rows))
     WEIGHTS.mkdir(parents=True,exist_ok=True)
     current=active(ds_hash)
     if current is None:
@@ -71,15 +74,18 @@ def main():
     cycle=int(state.get('cycle',0));stale=0
     # Always rescore current checkpoints at startup, including old V0.1 weights.
     models,meta=load_pair(current,ds_hash,device)
+    dashboard(cycle=cycle,phase='VALIDATION',stage='both',epoch=None,epochs=None,batch=0,batches=len([r for r in rows if r['split']=='validation']))
     baseline,details=evaluate(models['photo'],models['mesh'],manifest,rows,device)
     print('POINTS INITIAUX /100 : '+json.dumps(baseline),flush=True)
+    dashboard(scores=baseline,decision='PENDING')
     save(state_path,dict(scorer=SCORER,cycle=cycle,active=current.name,scores=baseline,status='RUNNING',dataset_origin=data.get('origin','REVIEWED_CUSTOM')))
     del models,meta;gc.collect();torch.cuda.empty_cache()
-    done=0;pending_refs=False
+    done=0;pending_refs=False;accepted_count=0;rejected_count=0
     while (not a.cycles or done<a.cycles) and (not a.patience or stale<a.patience or pending_refs):
         cycle+=1;done+=1
         stage='photo' if cycle%2 else 'mesh'
         lr=[2e-4,1e-4,5e-5][(stale//2)%3]
+        dashboard(cycle=cycle,stage=stage,phase='TRAINING',epoch=1,epochs=1,batch=0,batches=None,decision='PENDING')
         print(f'CYCLE {cycle} | {stage} | apprentissage et generation de nouveaux essais | lr={lr}',flush=True)
         models,meta=load_pair(current,ds_hash,device)
         candidate=models[stage]
@@ -91,6 +97,7 @@ def main():
         opt=torch.optim.AdamW(candidate.parameters(),lr=lr)
         loss=epoch(candidate,loader,stage,device,opt,progress=f'Cycle {cycle} {stage}')
         del opt,loader,train_set
+        dashboard(phase='VALIDATION',batch=0,batches=len([r for r in rows if r['split']=='validation']))
         new,details=evaluate(models['photo'],models['mesh'],manifest,rows,device)
         delta={k:new[k]-baseline[k] for k in baseline}
         approved=accept(baseline,new,stage)
@@ -106,28 +113,35 @@ def main():
             atomic_torch(target/(stage+'.pt'),c)
             save(target/'reward-report.json',dict(scorer=SCORER,cycle=cycle,scores=new,validation=details,qualified=False))
             save(WEIGHTS/'active.json',dict(folder=target.name,dataset_sha256=ds_hash))
-            current=target;baseline=new;stale=0
+            current=target;baseline=new;stale=0;accepted_count+=1
             print('ACCEPTE : nouveaux poids conserves.',flush=True)
         else:
-            stale+=1;print('REJETE : retour aux meilleurs poids acceptes.',flush=True)
+            stale+=1;rejected_count+=1;print('REJETE : retour aux meilleurs poids acceptes.',flush=True)
         file=work/'scores.csv'
         with file.open('a',newline='',encoding='utf-8') as f:
             writer=csv.DictWriter(f,fieldnames=list(record_row))
             if f.tell()==0:writer.writeheader()
             writer.writerow(record_row)
         save(state_path,dict(scorer=SCORER,cycle=cycle,active=current.name,scores=baseline,status='RUNNING',consecutive_rejections=stale,dataset_origin=data.get('origin','REVIEWED_CUSTOM')))
+        dashboard(phase='CYCLE_DONE',scores=baseline,candidate=new,decision='ACCEPTED' if approved else 'REJECTED',accepted=accepted_count,rejected=rejected_count,consecutive_rejections=stale,train_loss=loss,batch=None,batches=None)
         del models,meta,candidate;gc.collect();torch.cuda.empty_cache()
         try:
-            pending_refs=observe_once(current,device=device,batch=a.batch)=='MORE_PHOTOS'
+            dashboard(phase='OBSERVATION',stage='photo',batch=None,batches=None)
+            observation_status=observe_once(current,device=device,batch=a.batch)
+            pending_refs=observation_status=='MORE_PHOTOS'
+            dashboard(observation=observation_status)
         except Exception as e:
+            dashboard(observation='BLOCKED')
             pending_refs=False;print('Observation references bloquee : '+type(e).__name__,flush=True);record('photo',classify(e));flush()
         gc.collect();torch.cuda.empty_cache()
     status='PLATEAU' if a.patience and stale>=a.patience else 'CYCLES_COMPLETE'
     # Test split is not used to select checkpoints. Report only on normal loop completion.
     models,meta=load_pair(current,ds_hash,device)
+    dashboard(phase='TEST',stage='both',batch=0,batches=len([r for r in rows if r['split']=='test']))
     test,details=evaluate(models['photo'],models['mesh'],manifest,rows,device,split='test')
     save(work/'test-report.json',dict(scorer=SCORER,cycle=cycle,scores=test,details=details,qualified=False))
     save(state_path,dict(scorer=SCORER,cycle=cycle,active=current.name,scores=baseline,status=status,consecutive_rejections=stale,dataset_origin=data.get('origin','REVIEWED_CUSTOM')))
+    dashboard(force=True,status=status,phase='FINISHED',stage='both',scores=baseline,test_scores=test,batch=None,batches=None)
     print(status+' | meilleurs points : '+json.dumps(baseline),flush=True)
     print('Aucune qualification automobile reelle. Rapports : '+str(work),flush=True)
     return 0

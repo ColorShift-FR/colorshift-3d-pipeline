@@ -2,6 +2,7 @@
 import torch
 from cs_models import RECON_VIEWS,VIEWS,text_tokens,camera_features,sample_photo
 from cs_dataset import VehicleDataset
+from cs_training_dashboard import update as dashboard
 
 def overlap(a,b):
     a,b=a.bool(),b.bool()
@@ -46,4 +47,5 @@ def evaluate(photo,mesh,manifest,rows,device,split='validation',steps=24):
         result={'photo':p,'mesh_reference':shape_points(mr,target),'mesh_generated':shape_points(mg,target)}
         for k in totals:totals[k]+=result[k]
         details.append({'id':row['id'],**result})
+        dashboard(batch=i+1,batches=len(dataset))
     return {k:v/len(dataset) for k,v in totals.items()},details

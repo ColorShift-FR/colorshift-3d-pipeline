@@ -8,6 +8,7 @@ from torch.utils.data import Dataset,DataLoader
 from cs_models import VERSION,IMAGE_SIZE,CSPhoto,text_tokens,photo_loss
 from cs_reference_download import CONFIG,ROOT,verified_catalog_rows
 from train_colorshift import atomic_torch
+from cs_training_dashboard import update as dashboard
 
 def reference_rows(root):
     return verified_catalog_rows(root)[0]
@@ -68,6 +69,7 @@ def observe_once(base_folder,device='cuda',limit=32,batch=2):
         state={'architecture':VERSION,'library_key':key,'seen':[],'history':[],'validation_ids':[r['id']+':'+r['sha256'] for r in sorted(val,key=lambda r:r['id'])[:32]],'qualified':False}
     key_for=lambda r:r['id']+':'+r['sha256']
     seen=set(state['seen'])
+    dashboard(observation='RUNNING',references_seen=len(seen),references_total=len(train))
     # Round-robin across vehicle groups to avoid learning only one car first.
     pools={}
     for r in sorted(train,key=lambda r:r['id']):
@@ -98,6 +100,7 @@ def observe_once(base_folder,device='cuda',limit=32,batch=2):
     state['seen']=sorted(seen|{key_for(r) for r in new})
     state['history'].append({'new_photos':len(new),'replay':min(len(replay),limit),'before_loss':before,'candidate_loss':after,'accepted':accepted})
     atomic_torch(path,state)
+    dashboard(references_seen=len(state['seen']),references_total=len(train),observation_before=before,observation_after=after,observation_best=after if accepted else before)
     print(f"OBSERVATION PHOTO : {len(state['seen'])}/{len(train)} images examinees | perte {before:.6f} -> {after:.6f} | "+('ACCEPTE' if accepted else 'REJETE'),flush=True)
     print('Poids observation isoles : pas de promotion vers IA multivue ni 3D.',flush=True)
     return 'MORE_PHOTOS' if len(state['seen'])<len(train) else 'ALL_SEEN'
