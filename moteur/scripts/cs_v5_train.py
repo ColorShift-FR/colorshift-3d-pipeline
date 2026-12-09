@@ -11,7 +11,7 @@ from cs_models import VIEWS
 from model3d.network import MeshV3
 from photo.network_v5 import PhotoV5,all_views,VERSION
 from photo.losses_v5 import appearance,angle_loss,view_quality,target_quality,pose_accuracy
-from photo.refine_2k import patch_loss
+from photo.refine_2k import patch_loss,render_2k
 from photo.perceptual_v5 import load_perceptual
 from photo.data_v5 import rgba,reference,exercises,real_tensors,self_exercises
 from train_colorshift import atomic_torch
@@ -77,14 +77,14 @@ def evaluate(model,manifest,rows,held,device,perceptual=None):
         if a is not None:pose_scores.append(float(a))
     for ex in held:
         loss,refs,poses,target,m=real_loss(model,ex,device,perceptual,rng,validation=True)
-        real.append(float(loss));photo.append(m)
+        real.append(float(loss));m['group']=model_group(ex[1]['group']);photo.append(m)
         q.append(view_quality(all_views(model,refs,poses,resolution=256)[0]))
     def mean(rows,key,default=None):
         return sum(x[key] for x in rows)/len(rows) if rows and all(key in x for x in rows) else default
     hr=[m for m in photo if 'hr_loss' in m]
     return dict(metrics_version=METRICS_VERSION,calibrated_loss=sum(cal)/len(cal),
                 pose_accuracy=sum(pose_scores)/max(1,len(pose_scores)),pose_count=len(pose_scores),
-                hr_2k_steps=int(model.hr_steps[2]),hr_val_count=len(hr),hr_loss=mean(hr,'hr_loss'),hr_baseline=mean(hr,'hr_baseline'),
+                hr_2k_steps=int(model.hr_steps[2]),hr_val_count=len(hr),hr_val_groups=len({m['group'] for m in hr}),hr_loss=mean(hr,'hr_loss'),hr_baseline=mean(hr,'hr_baseline'),
                 heldout_loss=sum(real)/len(real) if real else None,
                 heldout_groups=len({model_group(x[1]['group']) for x in held}),
                 heldout_count=len(held),diversity=mean(q,'diversity',0.),detail=mean(q,'detail',0.),
@@ -99,7 +99,7 @@ def ready(m):
             and m['heldout_loss'] is not None and m['heldout_loss']<=.85
             and m['passed_fraction']>=.8 and m['diversity']>=.05 and m['detail']>=.015
             and m.get('pose_count',0)>=4 and m.get('pose_accuracy',0)>=.8
-            and m.get('hr_2k_steps',0)>=20 and m.get('hr_val_count',0)>=2
+            and m.get('hr_2k_steps',0)>=20 and m.get('hr_val_count',0)>=2 and m.get('hr_val_groups',0)>=2
             and m.get('hr_loss') is not None and m.get('hr_baseline') is not None and m['hr_loss']<m['hr_baseline']
             and m.get('iou') is not None and m['iou']>=.70
             and m.get('rgb_error') is not None and m['rgb_error']<=.18
@@ -129,7 +129,13 @@ def preview(model,mesh,ex,manifest,row,device,status):
         else:
             refs,poses,cam,targets=calibrated(manifest,row,random.Random(42),device);target=targets[0];meta=[];name='Véhicule procédural fictif'
         status+=' — apprentissage 512/1024/2048 : '+str(model.hr_steps.tolist())+' exercices ; grille native 256 px'
-        publish_preview(model,mesh,refs,poses,name,status,meta,view_fn=all_views,heldout=target,photo_gate=view_quality)
+        hr_example=None
+        if int(model.hr_steps[2])>0:
+            with torch.no_grad():
+                pose=cameras(device)[:1]
+                base=model(refs,pose[None],poses)[:,0]
+                hr_example=render_2k(model,base,pose)
+        publish_preview(model,mesh,refs,poses,name,status,meta,view_fn=all_views,heldout=target,photo_gate=view_quality,hr_example=hr_example)
     except Exception as e:print('Apercu V5 indisponible : '+type(e).__name__,flush=True)
 def main():
     p=argparse.ArgumentParser();p.add_argument('--cycles',type=int,default=0);p.add_argument('--budget',type=int,default=8);p.add_argument('--pause',type=int,default=120);a=p.parse_args()
@@ -233,7 +239,7 @@ def main():
             del retained
         save(WEIGHTS/'report.json',dict(version=VERSION,cycle=cycle,metrics=metrics,accepted=accepted,photo_ready=ready(retained_metrics),candidate_photo_ready=ready(metrics),qualified=False))
         preview(model,mesh,val[0] if val else next((x for x in tr if x[2]),tr[0] if tr else None),manifest,prior['validation'][0],device,'Cycle '+str(cycle)+' — '+(('Photo validee experimentalement' if ready(metrics) else 'Meilleur candidat, Photo NON VALIDEE') if accepted else 'Candidat non retenu')+' — '+('3D en adaptation' if mesh is not None else '3D suspendue'))
-        dashboard(force=True,phase='CYCLE_DONE',stage='photo',decision='ACCEPTED' if accepted else 'REJECTED',validation_loss=objective(metrics),photo_heldout=metrics['heldout_loss'],photo_diversity=metrics['diversity'],photo_detail=metrics['detail'],photo_heldout_groups=metrics['heldout_groups'],photo_gate='PASSED' if ready(retained_metrics) else 'BLOCKED')
+        dashboard(force=True,phase='CYCLE_DONE',stage='photo',decision='ACCEPTED' if accepted else 'REJECTED',validation_loss=objective(metrics),photo_heldout=metrics['heldout_loss'],photo_diversity=metrics['diversity'],photo_detail=metrics['detail'],photo_heldout_groups=metrics['heldout_groups'],photo_hr_2k_steps=metrics['hr_2k_steps'],photo_hr_val_count=metrics['hr_val_count'],photo_pose_accuracy=metrics['pose_accuracy'],photo_hr_loss=metrics['hr_loss'],photo_hr_baseline=metrics['hr_baseline'],photo_gate='PASSED' if ready(retained_metrics) else 'BLOCKED')
         print('Validation Photo V6 2K : '+str(metrics)+' | 3D '+('autorisee' if ready(retained_metrics) else 'bloquee'),flush=True)
         del mesh
         if a.cycles and run>=a.cycles:break
