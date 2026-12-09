@@ -1,4 +1,4 @@
-# ColorShift — Photo V5 et IA 3D
+# ColorShift — Photo V6 2K et IA 3D
 
 **Trois commandes à la racine :**
 - `DEMARRER.bat` : génération complète, références → 20 vues → 3D.
@@ -23,8 +23,8 @@ Les dépendances Python existantes restent dans .venv pour éviter une réinstal
 
 Atelier : `local/apprentissage/index.html`, ou `moteur/outils/VOIR_ENTRAINEMENT.bat` après initialisation. Arrêt : `moteur/outils/ARRETER.bat`. [Suivi agrégé](https://github.com/ColorShift-FR/colorshift-3d-pipeline/issues/6).
 
-- [Utilisation et apprentissage Photo V5](documentation/GENERATION.md)
+- [Utilisation et apprentissage Photo V6 2K](documentation/GENERATION.md)
 - [Installation Windows](documentation/WINDOWS.md)
 - [Références et droits](documentation/REFERENCES.md)
 
-Les sorties Photo V5 natives 256 px et GLB brouillon sont expérimentales. La 3D est suspendue jusqu'au contrôle Photo. Les modèles propres, le plafond de cinq références et l'apprentissage autonome sont inchangés. Aucun besoin de 3DRealCar.
+Photo V6 apprend les étages 512/1024/2048 sur les véritables pixels des cibles disponibles et renforce la supervision des angles. Les sorties 2K et GLB restent expérimentales. La 3D est suspendue jusqu'au contrôle Photo. Les modèles propres, le plafond de cinq références et l'apprentissage autonome sont inchangés. Aucun besoin de 3DRealCar.
