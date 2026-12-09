@@ -43,8 +43,15 @@ class PhotoV5(nn.Module):
         c=self.cond(torch.cat([x.mean((-1,-2)),poses.flatten(0,1)],1))
         seed=self.camera_seed(poses.flatten(0,1)).reshape(b*n,32,8,8)
         # Explicit pose injection is not dependent on the global identity vector.
-        x=self.mid(torch.cat([self.spatial(F.avg_pool2d(x,2)),F.interpolate(seed,size=(16,16),mode='bilinear',align_corners=False)],1),c)
-        for block in self.up:x=block(F.interpolate(x,scale_factor=2,mode='bilinear',align_corners=False),c)
+        # Preserve spatial reference features that the 16px bottleneck would discard.
+        # The skip is camera-attention weighted; it is not a pasted input image.
+        low=F.avg_pool2d(x,2)
+        detail=x-F.interpolate(low,size=(32,32),mode='bilinear',align_corners=False)
+        x=self.mid(torch.cat([self.spatial(low),F.interpolate(seed,size=(16,16),mode='bilinear',align_corners=False)],1),c)
+        for i,block in enumerate(self.up):
+            x=F.interpolate(x,scale_factor=2,mode='bilinear',align_corners=False)
+            if i==0:x=x+.25*detail
+            x=block(x,c)
         raw=self.out(x)
         if resolution==256:
             x=F.interpolate(x,scale_factor=2,mode='bilinear',align_corners=False)
