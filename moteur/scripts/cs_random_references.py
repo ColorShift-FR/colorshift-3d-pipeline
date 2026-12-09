@@ -24,7 +24,10 @@ CARAPI_BACKOFF_MAX=3600
 TRAINING_FILTER_VERSION=7
 MASK_METHOD='MASKRCNN_COCO_HR_V1'
 # Reject clearly unsuitable subjects, not the mere mention of a show or parking.
-TRAINING_BAD_TITLE=re.compile(r'\b(interior|dashboard|wreck|crash|render|screenshot|collage|advertisement|scale model|toy car|engine bay)\b',re.I)
+TRAINING_BAD_TITLE=re.compile(r'\b(interior|dashboard|wreck|crash|render|screenshot|collage|advertisement|scale model|toy car|engine bay|chassis|châssis|fahrgestell|rolling chassis|body off|body removed|without body|ohne karosserie|sans carrosserie|dismantled|disassembled|zerlegt|démonté|demontage|restoration project|barn find|cutaway|car wreck)\b',re.I)
+
+def unsuitable_title(value):
+    return bool(TRAINING_BAD_TITLE.search(str(value).replace('_',' ').replace('-',' ')))
 
 def read_state(path=STATE):
     if not path.is_file():return {'schema':1,'round':0,'attempted':[],'records':[],'rejected':0,'retry_after':0}
@@ -46,7 +49,7 @@ def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1,priority=Non
     if not 1<=per_group<=5:raise ValueError('Reference group limit')
     with sqlite3.connect(db) as con:
         con.row_factory=sqlite3.Row
-        rows=[dict(r) for r in con.execute('SELECT * FROM photos') if str(r['id']) not in attempted and not TRAINING_BAD_TITLE.search(r['filename'])]
+        rows=[dict(r) for r in con.execute('SELECT * FROM photos') if str(r['id']) not in attempted and not unsuitable_title(r['filename'])]
     by=defaultdict(list)
     for r in rows:by[model_group(r['group_id'])].append(r)
     rng=random.Random(seed)
@@ -123,6 +126,8 @@ def resolve_carapi(row,db=DB):
 def blocked_ids():
     from cs_web_photos import records,decisions,valid_decision
     blocked=old_ids()
+    exclusions=AUTO/'excluded-references.txt'
+    if exclusions.is_file():blocked.update(x.strip() for x in exclusions.read_text(encoding='utf-8-sig').splitlines() if x.strip() and not x.startswith('#'))
     roots=[default_library()]
     if CONFIG.is_file():
         cfg=json.loads(CONFIG.read_text(encoding='utf-8'))
@@ -206,7 +211,7 @@ def valid_records(state,cache=CACHE,allow_legacy=False):
     blocked=blocked_ids()
     for r in state['records']:
         try:
-            if r.get('id') in blocked:continue
+            if r.get('id') in blocked or unsuitable_title(r.get('title','')):continue
             if not allow_legacy and (r.get('weak_mask_quality',{}).get('mask_method')!=MASK_METHOD or r.get('mask_review')=='REJECTED'):continue
             if r['split']!=split_for(r['group']) or not trusted_url(r['source_page'],'commons.wikimedia.org'):continue
             lic=license_id(r['license_url'])
@@ -325,6 +330,8 @@ def collect_round(budget=8):
                 if not resolved:
                     attempted.add(attempt_id);stats['carapi_no_photo']+=1;continue
                 row=resolved
+            if unsuitable_title(row['filename']):
+                attempted.add(attempt_id);stats['incomplete_or_detail_title']+=1;continue
             candidate=cache_candidate(row,row['group_id'],detector,blocked,seen,cache_root=CACHE,training=True,stats=stats)
             attempted.add(attempt_id)
             if not candidate:
