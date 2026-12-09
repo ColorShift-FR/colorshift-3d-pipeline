@@ -1,20 +1,15 @@
-# Photo V5 — procédure active
+# Photo V6 — apprentissage 2K et angles (procédure active)
 
-Même dépôt et trois commandes Windows. Arrêter le worker avant MISE_A_JOUR.bat puis ENTRAINER.bat. Aucun nouveau dépôt, aucune dépendance 3DRealCar, aucun générateur préentraîné. Photos et index CarImages existants réutilisés ; nouveaux poids sous local/v5-weights. V4 conservée dans ses fichiers et checkpoints, mais n'est plus utilisée par défaut.
+Même dépôt et mêmes trois commandes Windows. Arrêter le worker, lancer MISE_A_JOUR.bat puis ENTRAINER.bat. Aucune source privée envoyée sur GitHub, aucun générateur préentraîné, aucune dépendance 3DRealCar.
 
-- Photo : encodeur spatial par référence, attention conditionnée par caméra, injection explicite de la pose, décodeur et raffinement natif 256 × 256 RGBA. RGB véhicule, contours multi-échelles, contraste, silhouette auxiliaire et différences entre angles calibrés. Connexion résiduelle des détails spatiaux pondérés par caméra et pénalité des gradients intérieurs. LPIPS-Alex et DINOv2-small peuvent être activés comme évaluateurs gelés (jamais comme générateurs). Pas de GAN ni de 512 px à ce stade : les cibles réelles disponibles sont limitées à 128/256 px. Pas de promesse de photoréalisme.
-- Références : 1 à 5 pour exercices d'entraînement ; 2 à 5 pour génération. Fond neutralisé via segmentation d’instance Mask R-CNN, non générative. Cibles réelles exclues des entrées quand au moins trois photos de la même génération catalogue sont disponibles (deux références distinctes minimum) ; cela ne prouve ni même exemplaire ni pose. L'auto-reconstruction visible est explicitement distincte et reste utilisée en complément pour conserver les couleurs et textures propres à une photo. Elle ne sert jamais de validation cachée. Les anciens masques 128 px restent des cibles 128 ; nouveaux masques 256 px. Corpus procédural existant en 128 px utilisé pour angles réellement calibrés, sans prétendre qu'il est photographique.
-- Validation Photo indépendante de la 3D, checkpoint de travail à chaque cycle et meilleur candidat évalué sur les mêmes exercices exclus. Les pertes réelles comparent la meilleure vue estimée, pas une caméra mesurée. La collecte priorise les paires de validation. Anti-collapse sur diversité, détails RGB intérieurs par vue et cadrage. La porte évalue le décodeur natif 256 et les seuls exercices réels exclus, pas le mélange avec les rendus procéduraux. Trois exercices réels par exercice synthétique quand des photos existent.
-- 3D suspendue jusqu'à au moins deux groupes de validation avec cible exclue, perte <= 0,85, au moins 80 % des exercices passant la porte Photo, diversité >= 0,035 et détail >= 0,015, IoU >= 0,70, erreur RGB <= 0,18, ratio de texture entre 0,5 et 2, LPIPS <= 0,25 et similarité DINO >= 0,75. Seuils expérimentaux, moyennes sur cibles réelles exclues à pose estimée, pas de certification d'identité. Les anciens rapports et poids 3D doivent être revalidés avec la nouvelle porte. Adaptation uniquement sur vues générées passant le contrôle individuel et cibles d'occupation procédurales. Vérification sur validation procédurale avant sauvegarde de la 3D. La 3D conserve un checkpoint de travail pour progresser même lorsque le candidat n'est pas encore admissible ; elle peut continuer l'adaptation sur la Photo retenue sans exiger une nouvelle promotion Photo. DEMARRER.bat vérifie aussi la porte Photo et la concordance du cycle des poids 3D ; sinon conserve les vingt vues et bloque le GLB. Les sorties restent non qualifiées.
-- Atelier local : références réellement utilisées, 20 sorties, cible exclue si disponible, et 3D seulement si autorisée. Les statistiques agrégées seules sont transmises à GitHub.
+- Architecture : base conditionnée par 2 à 5 références, embedding des 20 caméras et décodeur 256 px ; trois étages résiduels entraînables 512, 1024, 2048 px. Chaque étage apprend sur des patchs de cibles photographiques réellement disponibles à cette échelle, avec halo de contexte. Les sources insuffisantes ne servent pas à superviser les étages supérieurs. Les entrées du décodeur de base restent 256 px ; les détails exacts de surfaces cachées ne sont pas certifiés.
+- Collecte V7 : miniatures demandées jusqu'à 3072 px pour apprentissage ; segmentation d'instance à résolution limitée, projetée sur les pixels RGB de la source. Un véhicule doit occuper au moins 1728 pixels sur son axe le plus long pour une cible 2048 px avec marge. Les originaux et anciens masques sont conservés ; jusqu'à 12 anciennes références revérifiées par cycle. Limites de téléchargement, licences et exclusions utilisateur conservées.
+- Angles : deux exercices calibrés pour un exercice réel. Paires de caméras éloignées, perte de différences ordonnées et pénalité si les vues inversées ressemblent autant aux cibles. Les poses des photos de catalogue restent inconnues ; leur comparaison sélectionne la vue estimée la plus proche. Les exercices réels exclus utilisent deux références distinctes minimum.
+- Poids : local/v6-2k-weights ; transfert des paramètres compatibles de local/v5-weights/working.pt si le corpus procédural est identique. Les nouveaux paramètres et compteurs démarrent séparément ; les anciennes validations ne sont pas réutilisées.
+- Porte Photo expérimentale : au moins 80 % des paires calibrées non ambiguës correctement ordonnées (minimum 4), diversité >= 0,05, au moins 80 % des exercices réels passant le contrôle individuel, IoU >= 0,70, RGB <= 0,18, LPIPS <= 0,25 et DINO >= 0,75, contrôles de texture, au moins 20 exercices 2K et deux groupes de validation 2K distincts. La perte sur patchs 2048 doit battre l'interpolation du même décodeur de base. La 3D reste suspendue sinon. Ces indicateurs ne démontrent ni la précision photographique de vingt vues réelles ni la fidélité à un exemplaire exact.
+- Atelier : grille 256 px pour un suivi rapide ; exemple 2048 px ouvrable et compteurs des trois étages après les premiers exercices 2K. DEMARRER.bat produit vingt PNG 2048 px un par un dès que l'étage 2K a reçu une mise à jour ; avant cela, seules des sorties 256 px non validées sont conservées. Les vues 2K restent expérimentales, même si les tests unitaires réussissent. La 3D utilise les bases 256 et exige aussi le contrôle des sorties 2K ramenées à 256.
 
-## Filtre V6 : références propres
-
-Le collecteur utilise Mask R-CNN COCO V1 pour isoler le véhicule détecté, sans retour automatique à GrabCut. Les poids publics de segmentation sont téléchargés au premier usage si absents. Les anciens masques sont exclus de l’apprentissage jusqu’à leur révision locale (jusqu’à 12 par cycle) ; les originaux et anciens masques restent conservés. Une segmentation incertaine peut être rejetée. Les poids Photo existants restent compatibles, mais la validation Photo/3D doit être renouvelée. L’atelier distingue un meilleur candidat non validé d’une Photo validée expérimentalement, et une 3D suspendue d’une reconstruction vide. La segmentation ne résout pas à elle seule l’effondrement des vues.
-
-## Activer les pertes perceptuelles (Windows, invite de commandes)
-
-Après arrêt et synchronisation, depuis la racine du dépôt :
+Pour activer les évaluateurs perceptuels, nécessaires à la porte 3D, depuis la racine dans cmd.exe :
 
 ```bat
 .venv\Scripts\python.exe -m pip install lpips transformers
@@ -22,13 +17,7 @@ set COLORSHIFT_PERCEPTUAL=1
 ENTRAINER.bat
 ```
 
-Le premier lancement peut télécharger les poids publics de LPIPS/AlexNet et DINOv2-small et nécessite de la mémoire GPU supplémentaire. Les paramètres de ces réseaux restent gelés ; seul ColorShift apprend. Sans activation, l'apprentissage RGB continue mais la nouvelle porte 3D reste bloquée (aucune métrique perceptuelle inventée). En cas d'erreur avec activation, le programme s'arrête explicitement. Les poids ColorShift V5 existants restent compatibles, sans réinitialisation de l'architecture. Les seuils restent à calibrer sur des vues réelles appariées du même véhicule, avec poses connues. Le 512 px est reporté jusqu'à la disponibilité de cibles natives adaptées.
-
-Test local après installation des dépendances du projet :
-
-```bat
-.venv\Scripts\python.exe -m unittest discover -s moteur\neural_tests -p test_photo_v5.py
-```
+Sans activation, apprentissage 2K possible mais porte 3D bloquée. Les poids gelés des évaluateurs peuvent être téléchargés au premier usage. La VRAM dépend du GPU : entraînement par patchs et rendu par tuiles, pas de lot de 20 images 2048 sur GPU. Tests locaux : depuis le dossier moteur, `..\.venv\Scripts\python.exe -m unittest discover -s neural_tests -v`.
 
 ## Documentation historique V4 (non active)
 
