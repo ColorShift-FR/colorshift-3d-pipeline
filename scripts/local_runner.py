@@ -40,10 +40,10 @@ def main():
         elif a.mode=='adddata':
             cmd=[sys.executable,'-u','scripts/add_training_vehicle.py']
         elif a.mode=='train':
-            cmd=[sys.executable,'-u','scripts/cs_autotrain.py','--cycles','0','--patience','0','--focus','photo']
+            cmd=[sys.executable,'-u','scripts/cs_v3_train.py']
         elif a.mode=='generation':
             name=json.loads((folder/'request.json').read_text(encoding='utf-8'))['name']
-            cmd=[sys.executable,'-u','scripts/generate_vehicle.py','--vehicle',name,'--folder',str(folder)]
+            cmd=[sys.executable,'-u','scripts/cs_v3_generate.py','--vehicle',name,'--folder',str(folder),'--interactive']
         else:
             cmd=command(folder)
         print('ColorShift: '+a.mode+' / '+env.get('CS_DEVICE','CPU'),flush=True)

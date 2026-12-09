@@ -36,7 +36,7 @@ def choose():
     name=input('Vehicule : ').strip()
     if not name:return None
     folder=create_request(name)
-    print('Generation locale par les poids propres ColorShift. Aucune source 3D requise a la demande.')
+    print('Generation V3 : recherche de references exactes, 20 vues puis reconstruction locale. Une ou deux photos peuvent etre necessaires.')
     return folder
 def command(folder):
     return [sys.executable,'-u','scripts/run.py','--stage','all','--source',str(folder/'vehicle.blend'),'--license',str(folder/'license.json'),'--profile',str(folder/'profile.json')]
