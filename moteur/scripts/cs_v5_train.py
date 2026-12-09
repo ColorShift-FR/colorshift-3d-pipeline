@@ -58,11 +58,11 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
         base=canonical(pred[0],256)[None]
         pose=cameras(device)[j:j+1]
         seed=rng.randrange(2**30)
-        hr,level=patch_loss(model,base,pose,native,random.Random(seed))
+        hr,level=patch_loss(model,base,pose,native,random.Random(seed),last_only=validation)
         metrics['hr_level']=level
         if level:
             if validation and level==3:
-                baseline,_=patch_loss(model,base,pose,native,random.Random(seed),baseline=True)
+                baseline,_=patch_loss(model,base,pose,native,random.Random(seed),baseline=True,last_only=True)
                 metrics['hr_loss']=float(hr);metrics['hr_baseline']=float(baseline)
             elif not validation:loss=loss+hr
     return loss,refs,poses,target,metrics
@@ -92,7 +92,7 @@ def evaluate(model,manifest,rows,held,device,perceptual=None):
                 rgb_error=mean(photo,'rgb_error'),texture_ratio=mean(photo,'texture_ratio'),
                 lpips=mean(photo,'lpips'),dino=mean(photo,'dino'))
 def objective(m):
-    return (2*m['calibrated_loss']+2*m['heldout_loss'] if m['heldout_loss'] is not None else 2*m['calibrated_loss'])+2*(1-m['passed_fraction'])+2*(1-m['pose_accuracy'])+(m['hr_loss'] or 0.)
+    return (2*m['calibrated_loss']+2*m['heldout_loss'] if m['heldout_loss'] is not None else 2*m['calibrated_loss'])+2*(1-m['passed_fraction'])+2*(1-m['pose_accuracy'])+(m['hr_loss'] or 0.)+.5*(m['hr_2k_steps']==0)
 def ready(m):
     # Provisional proxy thresholds: not a claim of photorealism or identity.
     return (m.get('metrics_version')==METRICS_VERSION and m['heldout_groups']>=2
@@ -128,6 +128,7 @@ def preview(model,mesh,ex,manifest,row,device,status):
             if not held:target=None;status+=' — auto-reconstruction visible (pas une validation)'
         else:
             refs,poses,cam,targets=calibrated(manifest,row,random.Random(42),device);target=targets[0];meta=[];name='Véhicule procédural fictif'
+        status+=' — apprentissage 512/1024/2048 : '+str(model.hr_steps.tolist())+' exercices ; grille native 256 px'
         publish_preview(model,mesh,refs,poses,name,status,meta,view_fn=all_views,heldout=target,photo_gate=view_quality)
     except Exception as e:print('Apercu V5 indisponible : '+type(e).__name__,flush=True)
 def main():
@@ -143,7 +144,10 @@ def main():
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4);run=0
     while not a.cycles or run<a.cycles:
         if shutil.disk_usage(WEIGHTS).free<MIN_FREE:dashboard(force=True,status='DISK_LOW',phase='FINISHED');return 2
-        model.cpu();torch.cuda.empty_cache();status,rows=collect(a.budget);model.to(device)
+        model.cpu()
+        if perceptual is not None:perceptual.cpu()
+        torch.cuda.empty_cache();status,rows=collect(a.budget);model.to(device)
+        if perceptual is not None:perceptual.to(device)
         cycle+=1;run+=1;rng=random.Random(731+cycle)
         tr=exercises(rows,'train',731+cycle,20,True)+self_exercises(rows,'train',901+cycle,8)
         rng.shuffle(tr)
