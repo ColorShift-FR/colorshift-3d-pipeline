@@ -21,7 +21,7 @@ from torch.utils.data import DataLoader
 ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'v5-weights'
 MODE='PHOTO_FIRST_WEAK_V5'
-METRICS_VERSION=2
+METRICS_VERSION=3
 def calibrated(manifest,row,rng,device):
     targets=rng.sample(range(20),2)
     ref_indices=rng.sample([j for j in range(20) if j not in targets],rng.choice([2,4]))
@@ -91,7 +91,8 @@ def load_photo(path,ds,device):
 def preview(model,mesh,ex,manifest,row,device,status):
     try:
         if ex:
-            refs,poses,target,_=real_tensors(ex,device);meta=ex[0];name=ex[1]['group']
+            refs,poses,target,held=real_tensors(ex,device);meta=ex[0];name=ex[1]['group']
+            if not held:target=None;status+=' — auto-reconstruction visible (pas une validation)'
         else:
             refs,poses,cam,targets=calibrated(manifest,row,random.Random(42),device);target=targets[0];meta=[];name='Véhicule procédural fictif'
         publish_preview(model,mesh,refs,poses,name,status,meta,view_fn=all_views,heldout=target,photo_gate=view_quality)
@@ -195,7 +196,7 @@ def main():
                 mesh=None
             del retained
         save(WEIGHTS/'report.json',dict(version=VERSION,cycle=cycle,metrics=metrics,accepted=accepted,photo_ready=ready(retained_metrics),candidate_photo_ready=ready(metrics),qualified=False))
-        preview(model,mesh,val[0] if val else (next((x for x in tr if x[2]),None)),manifest,prior['validation'][0],device,'Cycle '+str(cycle)+' — '+('Photo retenue' if accepted else 'Photo non promue')+' — '+('3D en adaptation' if mesh is not None else '3D suspendue'))
+        preview(model,mesh,val[0] if val else next((x for x in tr if x[2]),tr[0] if tr else None),manifest,prior['validation'][0],device,'Cycle '+str(cycle)+' — '+(('Photo validee experimentalement' if ready(metrics) else 'Meilleur candidat, Photo NON VALIDEE') if accepted else 'Candidat non retenu')+' — '+('3D en adaptation' if mesh is not None else '3D suspendue'))
         dashboard(force=True,phase='CYCLE_DONE',stage='photo',decision='ACCEPTED' if accepted else 'REJECTED',validation_loss=objective(metrics),photo_heldout=metrics['heldout_loss'],photo_diversity=metrics['diversity'],photo_detail=metrics['detail'],photo_heldout_groups=metrics['heldout_groups'],photo_gate='PASSED' if ready(retained_metrics) else 'BLOCKED')
         print('Validation Photo V5 : '+str(metrics)+' | 3D '+('autorisee' if ready(retained_metrics) else 'bloquee'),flush=True)
         del mesh
