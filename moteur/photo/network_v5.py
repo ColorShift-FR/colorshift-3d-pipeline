@@ -6,11 +6,18 @@ from torch import nn
 import torch.nn.functional as F
 from cs_models import ConditionalBlock
 from cs_v4_models import cameras,VIEWS20,PRIMARY,pose_features,MAX_REFS
-VERSION=5
+from photo.refine_2k import RefineStage,render_2k
+VERSION=6
 SIZE=256
 class PhotoV5(nn.Module):
     def __init__(self):
         super().__init__()
+        self.view_embed=nn.Embedding(20,32)
+        self.view_cond=nn.Linear(32,128,bias=False)
+        self.view_seed=nn.Linear(32,32*8*8,bias=False)
+        nn.init.zeros_(self.view_cond.weight);nn.init.zeros_(self.view_seed.weight)
+        self.hr_stages=nn.ModuleList([RefineStage() for _ in range(3)])
+        self.register_buffer('hr_steps',torch.zeros(3,dtype=torch.long))
         self.encoder=nn.Sequential(nn.Conv2d(3,24,5,2,2),nn.GroupNorm(8,24),nn.SiLU(),
             nn.Conv2d(24,48,3,2,1),nn.GroupNorm(8,48),nn.SiLU(),
             nn.Conv2d(48,64,3,2,1),nn.GroupNorm(8,64),nn.SiLU())
@@ -40,8 +47,11 @@ class PhotoV5(nn.Module):
         logits=logits+2*torch.einsum('bvc,brc->bvr',poses,rp[:,:,:4])*rp[:,None,:,4]
         weights=logits.softmax(-1)
         x=torch.einsum('bvr,brchw->bvchw',weights,maps).flatten(0,1)
-        c=self.cond(torch.cat([x.mean((-1,-2)),poses.flatten(0,1)],1))
-        seed=self.camera_seed(poses.flatten(0,1)).reshape(b*n,32,8,8)
+        flat=poses.flatten(0,1)
+        ids=(flat[:,None]-cameras(flat.device)[None]).square().sum(-1).argmin(-1)
+        vid=self.view_embed(ids)
+        c=self.cond(torch.cat([x.mean((-1,-2)),flat],1))+self.view_cond(vid)
+        seed=(self.camera_seed(flat)+self.view_seed(vid)).reshape(b*n,32,8,8)
         # Explicit pose injection is not dependent on the global identity vector.
         # Preserve spatial reference features that the 16px bottleneck would discard.
         # The skip is camera-attention weighted; it is not a pasted input image.
@@ -65,3 +75,12 @@ class PhotoV5(nn.Module):
 def all_views(model,refs,refposes,chunk=2,resolution=256):
     state=model.encode(refs,refposes);poses=cameras(refs.device)[None].expand(len(refs),-1,-1)
     return torch.cat([model.decode(state,poses[:,i:i+chunk],resolution) for i in range(0,20,chunk)],1)
+
+@torch.no_grad()
+def iter_2k(model,refs,refposes):
+    if len(refs)!=1:raise ValueError('2K generation requires one vehicle at a time')
+    state=model.encode(refs,refposes);poses=cameras(refs.device)
+    for i in range(20):
+        pose=poses[i:i+1]
+        base=model.decode(state,pose[None],256)[:,0]
+        yield i,render_2k(model,base,pose),base[0].float().cpu()
