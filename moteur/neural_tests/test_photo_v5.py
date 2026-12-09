@@ -4,7 +4,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import torch
 from cs_v4_models import cameras,pose_features
 from photo.network_v5 import PhotoV5,all_views
-from photo.losses_v5 import appearance,angle_loss,view_quality,target_quality
+from photo.losses_v5 import appearance,angle_loss,view_quality,target_quality,pose_accuracy
 from photo.data_v5 import exercises,reference
 from cs_v5_train import ready,METRICS_VERSION
 class PhotoV5Tests(unittest.TestCase):
@@ -47,9 +47,10 @@ class PhotoV5Tests(unittest.TestCase):
         self.assertLess(target_quality(flat,target)['texture_ratio'],.1)
         m=dict(metrics_version=METRICS_VERSION,heldout_groups=2,heldout_loss=.2,
                passed_fraction=1.,diversity=.08,detail=.04,iou=.8,rgb_error=.1,
-               texture_ratio=1.,lpips=.2,dino=.85)
+               texture_ratio=1.,lpips=.2,dino=.85,pose_count=6,pose_accuracy=.9,
+               hr_2k_steps=30,hr_val_count=3,hr_loss=.1,hr_baseline=.2)
         self.assertTrue(ready(m))
-        for key,value in [('lpips',None),('dino',.5),('iou',.5),('texture_ratio',.1),('metrics_version',1)]:
+        for key,value in [('lpips',None),('dino',.5),('iou',.5),('texture_ratio',.1),('metrics_version',1),('pose_accuracy',.1),('hr_2k_steps',0),('hr_loss',.3)]:
             self.assertFalse(ready({**m,key:value}))
     def test_two_references_for_heldout(self):
         rows=[dict(group='a/b/v1',split='validation',sha256=str(i),path=str(i)) for i in range(2)]
@@ -72,5 +73,30 @@ class PhotoV5Tests(unittest.TestCase):
         rgb[70:80,40:110]=[255,0,0]
         result,quality=prepare_mask(Image.fromarray(rgb),mask,(25/160,22/100,135/160,65/100))
         arr=np.array(result)
-        self.assertEqual(quality['mask_method'],'MASKRCNN_COCO_V1')
+        self.assertEqual(quality['mask_method'],'MASKRCNN_COCO_HR_V1')
         self.assertFalse(((arr[:,:,0]>200)&(arr[:,:,1]<20)&(arr[:,:,3]>128)).any())
+    def test_ordered_camera_loss(self):
+        target=torch.full((2,4,64,64),-1.)
+        target[0,:,16:48,8:24]=.8
+        target[1,:,16:48,40:56]=.8
+        self.assertTrue(pose_accuracy(target,target))
+        self.assertFalse(pose_accuracy(target.flip(0),target))
+        self.assertGreater(float(angle_loss(target.flip(0),target)),float(angle_loss(target,target)))
+        collapsed=target[:1].expand_as(target)
+        self.assertGreater(float(angle_loss(collapsed,target)),float(angle_loss(target,target)))
+    def test_native_hr_training_and_render(self):
+        from photo.refine_2k import patch_loss,render_2k
+        torch.set_num_threads(2)
+        model=PhotoV5()
+        base=torch.zeros(1,4,256,256);base[:,3]=.8
+        target=torch.zeros(4,2048,2048);target[3]=.8
+        target[:3,::2]=.2
+        pose=cameras('cpu')[:1]
+        loss,level=patch_loss(model,base,pose,target,random.Random(11))
+        self.assertEqual(level,3)
+        loss.backward()
+        self.assertGreater(float(model.hr_stages[2].net[-1].weight.grad.abs().sum()),0)
+        self.assertEqual(patch_loss(model,base,pose,target[:,:256,:256],random.Random(11))[1],0)
+        result=render_2k(model,base,pose,tile=64)
+        self.assertEqual(result.shape,(4,2048,2048))
+        self.assertTrue(torch.isfinite(result).all())
