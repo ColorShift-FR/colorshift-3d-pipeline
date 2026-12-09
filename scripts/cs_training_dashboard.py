@@ -6,7 +6,7 @@ ISSUE=6
 FILE=ROOT/'local'/'training-dashboard.json'
 INTERVAL=60
 ENUMS={
-    'status':{'RUNNING','STOPPED','FAILED','PLATEAU','CYCLES_COMPLETE','COMPLETE','WAITING'},
+    'status':{'RUNNING','STOPPED','FAILED','PLATEAU','CYCLES_COMPLETE','COMPLETE','WAITING','DISK_LOW'},
     'phase':{'STARTUP','CORPUS','INITIAL_TRAINING','TRAINING','VALIDATION','TEST','OBSERVATION','CYCLE_DONE','FINISHED'},
     'stage':{'photo','mesh','both'},
     'dataset':{'COLORSHIFT_SYNTHETIC','COLORSHIFT_REVIEWED_REAL','REVIEWED_CUSTOM'},
@@ -39,7 +39,7 @@ def render(data,updated,rev):
     d=sanitize(data)
     def val(k):return str(d.get(k,'—'))
     def score(k,s):return f"{d[k][s]:.2f}" if s in d.get(k,{}) else '—'
-    labels={'RUNNING':'En cours','STOPPED':'Arrêté','FAILED':'Erreur','PLATEAU':'Plateau atteint','CYCLES_COMPLETE':'Cycles terminés','COMPLETE':'Terminé','WAITING':'En attente'}
+    labels={'RUNNING':'En cours','STOPPED':'Arrêté','FAILED':'Erreur','PLATEAU':'Plateau atteint','CYCLES_COMPLETE':'Cycles terminés','COMPLETE':'Terminé','WAITING':'En attente','DISK_LOW':'Arrêt de protection : espace disque insuffisant'}
     phases={'STARTUP':'Démarrage','CORPUS':'Préparation du corpus','INITIAL_TRAINING':'Apprentissage initial','TRAINING':'Entraînement','VALIDATION':'Évaluation','TEST':'Test indépendant','OBSERVATION':'Observation de photos réelles','CYCLE_DONE':'Cycle terminé','FINISHED':'Fin de session'}
     stage={'photo':'Photo','mesh':'3D','both':'Photo + 3D'}.get(d.get('stage'),'—')
     lines=['## ColorShift — apprentissage des IA',f"**État : {labels.get(d.get('status'),'En attente')}**  ",f"Dernière mesure locale : **{updated} UTC**  ",f"Phase : {phases.get(d.get('phase'),'—')} · IA : {stage}",'', '### Progression', '| Indicateur | Valeur |','|---|---:|',f"| Cycle | {val('cycle')} |",f"| Variante testée | {val('variant')} |",f"| Époque | {val('epoch')} / {val('epochs')} |"]

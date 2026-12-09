@@ -3,6 +3,7 @@ import argparse,json,os,subprocess,sys,time
 from pathlib import Path
 from incidents import record,flush,classify
 from cs_training_dashboard import update as dashboard
+from cs_training_awake import TrainingAwake
 from vehicle_catalog import choose,command,ready
 ROOT=Path(__file__).resolve().parents[1]
 LOCAL=ROOT/'local'
@@ -21,11 +22,14 @@ def main():
     out=ROOT/'experiments'/'runs'/('local-test-'+stamp)
     summary={'schema':1,'mode':a.mode,'status':'STARTED','release':'BLOCKED'}
     result=1
+    awake=TrainingAwake()
     (LOCAL/'latest.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
     try:
         flush()
         env={**os.environ,'PYTHONUTF8':'1','PYTHONUNBUFFERED':'1','CS_LOCAL_INCIDENTS':'1'}
         if a.mode=='train':
+            if awake.acquire():print('Veille automatique suspendue pendant l entrainement. Ecran libre de s eteindre.',flush=True)
+            elif os.name=='nt':print('Attention : demande anti-veille refusee par Windows.',flush=True)
             env['CS_TRAINING_SYNC']='1'
             dashboard(force=True,reset=True,enabled=True,status='RUNNING',phase='STARTUP',stage='both',accepted=0,rejected=0)
         if a.mode=='test':
@@ -36,7 +40,7 @@ def main():
         elif a.mode=='adddata':
             cmd=[sys.executable,'-u','scripts/add_training_vehicle.py']
         elif a.mode=='train':
-            cmd=[sys.executable,'-u','scripts/cs_autotrain.py']
+            cmd=[sys.executable,'-u','scripts/cs_autotrain.py','--cycles','0','--patience','0']
         elif a.mode=='generation':
             name=json.loads((folder/'request.json').read_text(encoding='utf-8'))['name']
             cmd=[sys.executable,'-u','scripts/generate_vehicle.py','--vehicle',name,'--folder',str(folder)]
@@ -65,6 +69,7 @@ def main():
         if a.mode=='train':dashboard(force=True,enabled=True,status='FAILED',phase='FINISHED')
         record('worker',classify(exc));raise
     finally:
+        awake.release()
         summary['duration_seconds']=round(time.monotonic()-started,2)
         (LOCAL/'latest.json').write_text(json.dumps(summary,indent=2,allow_nan=False),encoding='utf-8')
         lock.unlink(missing_ok=True)

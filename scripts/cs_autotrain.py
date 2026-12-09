@@ -54,10 +54,11 @@ class NewExercises(Dataset):
     def __len__(self):return len(self.items)
     def __getitem__(self,i):return self.items[i]
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--cycles',type=int,default=0,help='0: continue until stopped or plateau');p.add_argument('--patience',type=int,default=12,help='0: no plateau stop');p.add_argument('--batch',type=int,default=2);p.add_argument('--synthetic',action='store_true');p.add_argument('--manifest',type=Path);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--cycles',type=int,default=0,help='0: unlimited cycles; optional --patience limits rejections');p.add_argument('--patience',type=int,default=0,help='0: no plateau stop');p.add_argument('--batch',type=int,default=2);p.add_argument('--synthetic',action='store_true');p.add_argument('--manifest',type=Path);a=p.parse_args()
     if a.cycles<0 or a.patience<0 or a.batch<1:raise ValueError('Invalid loop settings')
     if not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
     device='cuda';print('GPU:',torch.cuda.get_device_name(0),flush=True)
+    print('MODE CONTINU : aucun arret sur plateau.' if a.patience==0 else f'Arret sur plateau apres {a.patience} rejets.',flush=True)
     dashboard(phase='CORPUS',stage='both')
     real=ROOT/'source/training/dataset.json'
     manifest=(a.manifest.resolve() if a.manifest else (real if real.is_file() and not a.synthetic else build(ROOT/'source/training/synthetic-v1-60',60)))
@@ -84,6 +85,12 @@ def main():
     done=0;pending_refs=False;accepted_count=0;rejected_count=0
     stage_rejections={'photo':0,'mesh':0}
     while (not a.cycles or done<a.cycles) and (not a.patience or stale<a.patience or pending_refs):
+        # Keep space for atomic checkpoints; never delete existing learned weights.
+        if shutil.disk_usage(WEIGHTS).free<2*1024**3:
+            print('ESPACE DISQUE INSUFFISANT : arret de protection, poids conserves.',flush=True)
+            save(state_path,dict(scorer=SCORER,cycle=cycle,active=current.name,scores=baseline,status='DISK_LOW',consecutive_rejections=stale,dataset_origin=data.get('origin','REVIEWED_CUSTOM')))
+            dashboard(force=True,status='DISK_LOW',phase='FINISHED',stage='both',scores=baseline,batch=None,batches=None)
+            return 0
         cycle+=1;done+=1
         stage='photo' if cycle%2 else 'mesh'
         variant,lr=plan(stage,stage_rejections[stage])
@@ -107,6 +114,11 @@ def main():
         print('POINTS /100 : '+json.dumps(new),flush=True)
         print('GAIN/PERTE : '+json.dumps(delta),flush=True)
         if approved:
+            if shutil.disk_usage(WEIGHTS).free<2*1024**3:
+                print('ESPACE DISQUE INSUFFISANT : candidat non sauvegarde, poids actifs conserves.',flush=True)
+                save(state_path,dict(scorer=SCORER,cycle=cycle-1,active=current.name,scores=baseline,status='DISK_LOW',consecutive_rejections=stale,dataset_origin=data.get('origin','REVIEWED_CUSTOM')))
+                dashboard(force=True,status='DISK_LOW',phase='FINISHED',stage='both',scores=baseline,batch=None,batches=None)
+                return 0
             # Write a complete immutable pair first, then replace the small active pointer.
             target=WEIGHTS/(ds_hash[:16]+'-auto-'+str(cycle)+'-'+uuid.uuid4().hex[:8]);target.mkdir()
             other='mesh' if stage=='photo' else 'photo'
