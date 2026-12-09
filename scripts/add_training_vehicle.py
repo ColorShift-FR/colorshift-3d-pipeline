@@ -37,6 +37,8 @@ def main():
     if not proof:return 2
     axis=input('Direction avant APRES import Blender (Z haut) [+X/-X/+Y/-Y] : ').strip().upper()
     if axis not in ('+X','-X','+Y','-Y'):return 2
+    return prepare_vehicle(data,manifest,name,group,split,source,proof,author,url,reviewer,axis)
+def prepare_vehicle(data,manifest,name,group,split,source,proof,author,url,reviewer,axis,capture_paths=(),scan_id=None):
     if shutil.disk_usage(DATA).free<5*1024**3:raise ValueError('Insufficient disk space for training preparation')
     ident='real-'+uuid.uuid4().hex[:12];folder=DATA/ident;folder.mkdir()
     # OBJ keeps its original location to resolve MTL and textures. Never copy the whole scan.
@@ -61,7 +63,18 @@ def main():
         with Image.open(p) as im:
             if im.mode!='RGBA' or im.size!=(128,128) or im.getchannel('A').getextrema()[1]==0:raise ValueError('Invalid training render')
         imgs.append(p.relative_to(DATA).as_posix())
+    refs=[]
+    if capture_paths:
+        from PIL import Image,ImageOps
+        refdir=folder/'captures';refdir.mkdir()
+        for i,p in enumerate(capture_paths):
+            target=refdir/f'{i:02d}.png'
+            with Image.open(p) as im:
+                im=ImageOps.exif_transpose(im).convert('RGB');im.thumbnail((512,512),Image.Resampling.LANCZOS);im.save(target)
+            refs.append(target.relative_to(DATA).as_posix())
     row=dict(id=ident,name=name,group=group,split=split,kind='reviewed_real',training_rights_reviewed=True,author=author,source_url=url,reviewer=reviewer,source_sha256=digest(raw),license_proof=evidence.relative_to(DATA).as_posix(),license_sha256=digest(evidence),views=[list(v) for v in VIEWS],images=imgs,occupancy=f'{ident}/occupancy.npy')
+    if refs:row['reference_images']=refs
+    if scan_id:row['scan_id']=scan_id
     data['samples'].append(row)
     tmp=manifest.with_suffix('.tmp');tmp.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8');tmp.replace(manifest)
     print('Exemple ajoute. Groupes:',{s:len({r['group'] for r in data['samples'] if r['split']==s}) for s in ('train','validation','test')},flush=True)

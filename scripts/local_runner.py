@@ -8,7 +8,7 @@ from vehicle_catalog import choose,command,ready
 ROOT=Path(__file__).resolve().parents[1]
 LOCAL=ROOT/'local'
 def main():
-    p=argparse.ArgumentParser();p.add_argument('mode',choices=['test','production','catalog','train','adddata','downloadrefs','registerrefs']);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('mode',choices=['test','production','catalog','train','adddata','downloadrefs','registerrefs','prepare3d']);a=p.parse_args()
     os.chdir(ROOT);LOCAL.mkdir(exist_ok=True)
     folder=choose() if a.mode=='catalog' else ROOT/'source'
     if folder is None:return 2
@@ -37,6 +37,8 @@ def main():
             cmd=[sys.executable,'-u','scripts/smoke_blender.py']
         elif a.mode in ('downloadrefs','registerrefs'):
             cmd=[sys.executable,'-u','scripts/cs_reference_download.py','download' if a.mode=='downloadrefs' else 'register']
+        elif a.mode=='prepare3d':
+            cmd=[sys.executable,'-u','scripts/cs_prepare_3drealcar.py']
         elif a.mode=='adddata':
             cmd=[sys.executable,'-u','scripts/add_training_vehicle.py']
         elif a.mode=='train':

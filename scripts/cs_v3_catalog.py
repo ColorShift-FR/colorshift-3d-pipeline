@@ -20,9 +20,10 @@ def build(db=DB,manifest=MANIFEST,scan_root=None,include_library=True):
             for r in data['samples']:
                 proof=safe_path(manifest.parent,r['license_proof'])
                 if r.get('training_rights_reviewed') is not True or digest(proof)!=r.get('license_sha256'):continue
-                for rel in r['images']:
-                    path=safe_path(manifest.parent,rel)
-                    records.append((r['name'],normalize(r['name']),str(path),'reviewed_render',digest(path),r['id'],r['split'],r['group']))
+                for source,images in [('reviewed_render',r['images']),('approved_photo',r.get('reference_images',[]))]:
+                    for rel in images:
+                        path=safe_path(manifest.parent,rel)
+                        records.append((r['name'],normalize(r['name']),str(path),source,digest(path),r['id'],r['split'],r['group']))
         if include_library:
             from cs_reference_download import CONFIG,verified_catalog_rows
             from cs_web_photos import approved_rows

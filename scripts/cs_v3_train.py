@@ -33,7 +33,15 @@ class Vehicles(Dataset):
         # Training references may be from arbitrary source poses, not target labels at inference.
         idx=random.sample(range(24),2) if self.training else [j for j in range(24) if j not in INDICES][:2]
         if self.training and random.random()<.30:idx[1]=idx[0]
-        refs=as_reference(images[idx],self.training)
+        captures=r.get('reference_images',[])
+        if captures and (not self.training or random.random()<.75):
+            if self.training:
+                picks=random.sample(captures,min(2,len(captures)))
+                if len(picks)==1:picks*=2
+                elif random.random()<.30:picks[1]=picks[0]
+            else:picks=[captures[0],captures[len(captures)//2]]
+            refs=torch.stack([ref_tensor(safe_path(self.root,p)) for p in picks])
+        else:refs=as_reference(images[idx],self.training)
         vox=np.load(safe_path(self.root,r['occupancy']),allow_pickle=False)
         if vox.shape!=(32,32,32) or not np.isin(vox,[0,1]).all() or not 0<vox.sum()<vox.size:raise ValueError('Invalid occupancy')
         return refs,images[INDICES],torch.from_numpy(vox.astype(np.float32))

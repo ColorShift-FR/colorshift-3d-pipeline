@@ -39,6 +39,9 @@ def load_manifest(path):
         if row.get('views')!=[list(v) for v in VIEWS]:raise ValueError('Camera layout mismatch')
         for f in images:safe_path(root,f)
         safe_path(root,row['occupancy'])
+        captures=row.get('reference_images',[])
+        if not isinstance(captures,list) or len(captures)>20 or len(set(captures))!=len(captures):raise ValueError('Invalid reference captures')
+        for f in captures:safe_path(root,f)
     if not all(s in groups.values() for s in ('train','validation','test')):raise ValueError('Independent train/validation/test groups required')
     return data
 
