@@ -111,11 +111,11 @@ def cutout(path,box):
     if min(x,y,w-x-bw,h-y-bh)<1:raise ValueError('Clipped foreground')
     rgba=np.concatenate([arr,(main*255).astype(np.uint8)[:,:,None]],axis=2)
     im=Image.fromarray(rgba,'RGBA').crop((x,y,x+bw,y+bh))
-    im.thumbnail((96,96),Image.Resampling.LANCZOS)
+    im.thumbnail((192,192),Image.Resampling.LANCZOS)
     # Canonicalized only for single-view appearance comparison.
     # This is not a calibrated camera or metrically correct crop.
-    out=Image.new('RGBA',(128,128))
-    out.paste(im,((128-im.width)//2,(128-im.height)//2))
+    out=Image.new('RGBA',(256,256))
+    out.paste(im,((256-im.width)//2,(256-im.height)//2))
     return out,{'coverage':float(cover),'component_fraction':float(main.sum()/max(1,binary.sum()))}
 
 class TrainingFilter:

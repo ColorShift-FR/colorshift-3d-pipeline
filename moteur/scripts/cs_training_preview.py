@@ -38,12 +38,15 @@ def surface(vox):
     v,f,_,_=marching_cubes(np.pad(vox,1),level=.5,gradient_direction='descent')
     return (v-1)/(vox.shape[0]-1)-.5,f
 @torch.inference_mode()
-def publish_preview(photo,mesh,refs,poses,title,status,meta=None,out=OUT):
+def publish_preview(photo,mesh,refs,poses,title,status,meta=None,out=OUT,view_fn=all_views,heldout=None,photo_gate=None):
     if refs.ndim!=5 or len(refs)!=1 or not 1<=refs.shape[1]<=MAX_REFS:raise ValueError('Preview reference limit')
-    prevp,prevm=photo.training,mesh.training
-    photo.eval();mesh.eval()
+    prevp,prevm=photo.training,mesh.training if mesh is not None else False
+    photo.eval()
+    if mesh is not None:mesh.eval()
     try:
-        views=all_views(photo,refs,poses);vox=mesh(views).sigmoid()[0].cpu().numpy();views=views[0].cpu()
+        batch=view_fn(photo,refs,poses);views=batch[0].cpu()
+        allowed=mesh is not None and (photo_gate is None or photo_gate(views)['passed'])
+        vox=mesh(batch).sigmoid()[0].cpu().numpy() if allowed else None
         if not torch.isfinite(views).all():raise ValueError('Nonfinite photo output')
         meta=meta or [];out.mkdir(parents=True,exist_ok=True)
         stamp=datetime.datetime.now().astimezone().isoformat(timespec='seconds')
@@ -57,7 +60,8 @@ def publish_preview(photo,mesh,refs,poses,title,status,meta=None,out=OUT):
             ref_fig.append(figure(tensor_image(t),label))
         figs=[figure(tensor_image(t),f'{i+1:02d} · az {az}° / él {el}°') for i,(t,(az,el)) in enumerate(zip(views,VIEWS20))]
         body='<div class="status"><strong>'+esc(title)+'</strong><p>'+esc(status)+'</p><p class="muted">Dernière création : '+esc(stamp)+'</p></div><h2>1. Références utilisées ('+str(len(ref_fig))+' / 5)</h2><div class="grid refs">'+''.join(ref_fig)+'</div><h2>2. IA Photo — 20 vues réellement générées</h2><div class="grid">'+''.join(figs)+'</div><h2>3. IA 3D — reconstruction des 20 vues</h2>'
-        result=surface(vox)
+        if heldout is not None:body+='<h2>Photo cible exclue des entrées (exercice de comparaison)</h2><div class="grid refs">'+figure(tensor_image(heldout),'Cible réelle ou procédurale selon exercice ; pose réelle inconnue')+'</div>'
+        result=surface(vox) if vox is not None else None
         if result is None:body+='<div class="status">Aucune surface exploitable au seuil de 0,5. Pas de modèle inventé pour remplacer la sortie.</div>'
         else:
             verts,faces=result
@@ -70,4 +74,5 @@ def publish_preview(photo,mesh,refs,poses,title,status,meta=None,out=OUT):
         if result is None:(out/'brouillon.glb').unlink(missing_ok=True)
         print('Apercu Photo + 3D actualise : '+str(out/'index.html'),flush=True)
     finally:
-        photo.train(prevp);mesh.train(prevm)
+        photo.train(prevp)
+        if mesh is not None:mesh.train(prevm)

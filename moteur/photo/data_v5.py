@@ -1,0 +1,44 @@
+"""Read local reference cutouts and build genuinely excluded target exercises."""
+import random
+from collections import defaultdict
+from pathlib import Path
+import numpy as np
+from PIL import Image,ImageOps
+import torch
+from cs_v4_models import pose_features
+def rgba(path,size=None):
+    with Image.open(path) as im:
+        im=im.convert('RGBA')
+        if size:im=im.resize((size,size),Image.Resampling.LANCZOS)
+        a=np.array(im,dtype=np.float32)/255
+    a[:,:,:3]*=a[:,:,3:4]
+    return torch.from_numpy(a.transpose(2,0,1).copy())*2-1
+def reference(t):
+    a=(t[3:4]+1)/2
+    return (t[:3]+1)+ (1-a)-1
+def ref_file(path):
+    with Image.open(path) as im:
+        im=ImageOps.exif_transpose(im).convert('RGBA')
+        bg=Image.new('RGBA',im.size,(127,127,127,255));bg.alpha_composite(im)
+        im=ImageOps.pad(bg.convert('RGB'),(256,256),method=Image.Resampling.LANCZOS,color=(127,127,127))
+        return torch.from_numpy(np.array(im,dtype=np.float32).transpose(2,0,1).copy()/127.5-1)
+def exercises(rows,split,seed,limit=24,allow_self=False):
+    by=defaultdict(list)
+    for r in rows:
+        if r['split']==split:by[r['group']].append(r)
+    rng=random.Random(seed);groups=list(by);rng.shuffle(groups);out=[]
+    for group in groups:
+        pool=by[group].copy();rng.shuffle(pool)
+        for target in pool[:2]:
+            # Same catalogue generation is weak identity, not same physical car.
+            refs=[r for r in pool if r['sha256']!=target['sha256'] and r['path']!=target['path']][:5]
+            if refs:out.append((refs,target,True))
+            elif allow_self:out.append(([target],target,False))
+            if len(out)>=limit:return out
+    return out
+def real_tensors(exercise,device):
+    refs,target,held=exercise
+    # Neutralize the background for every exercise. Keep the native target resolution.
+    inputs=torch.stack([reference(rgba(Path(r['target']),256)) for r in refs])[None].to(device)
+    poses=torch.stack([pose_features(None,True) for r in refs])[None].to(device)
+    return inputs,poses,rgba(Path(target['target'])).to(device),held

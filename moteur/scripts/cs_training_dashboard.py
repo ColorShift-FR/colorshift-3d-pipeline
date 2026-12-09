@@ -10,18 +10,19 @@ ENUMS={
     'phase':{'STARTUP','CORPUS','INITIAL_TRAINING','TRAINING','VALIDATION','TEST','OBSERVATION','CYCLE_DONE','FINISHED'},
     'stage':{'photo','mesh','both'},
     'focus':{'photo','both'},
-    'photo_architecture':{'FLOW_64','REFERENCE_128','MULTI_REFERENCE_128'},
+    'photo_architecture':{'FLOW_64','REFERENCE_128','MULTI_REFERENCE_128','SPATIAL_REFERENCE_256'},
     'observation_decision':{'ACCEPTED','REJECTED'},
     'observation_mode':{'NEW_REFERENCES','REHEARSAL'},
     'dataset':{'COLORSHIFT_SYNTHETIC','COLORSHIFT_REVIEWED_REAL','REVIEWED_CUSTOM','COLORSHIFT_WEAK_REAL'},
     'collection_status':{'COLLECTING','OFFLINE','COLLECTION_ERROR','RATE_LIMITED','CACHE_FULL','EXHAUSTED','DISK_LOW'},
+    'photo_gate':{'PASSED','BLOCKED'},
     'decision':{'ACCEPTED','REJECTED','PENDING'},
     'variant':{'silhouette','robust_views','standard'},
     'observation':{'NO_LIBRARY','NOT_APPROVED','LIBRARY_UNAVAILABLE','WAITING_FOR_DATA','MORE_PHOTOS','ALL_SEEN','NO_NEW_PHOTOS','BLOCKED','RUNNING','REHEARSAL'},
 }
-COUNTS={'cycle','epoch','epochs','batch','batches','samples','references_seen','references_total','accepted','rejected','consecutive_rejections','elapsed_seconds','observation_pass','web_pending','web_approved','web_rejected','web_brands','weak_photos','weak_models','weak_validation','weak_test','weak_cycles'}
+COUNTS={'cycle','epoch','epochs','batch','batches','samples','references_seen','references_total','accepted','rejected','consecutive_rejections','elapsed_seconds','observation_pass','web_pending','web_approved','web_rejected','web_brands','weak_photos','weak_models','weak_validation','weak_test','weak_cycles','photo_heldout_groups'}
 SCORES={'photo','mesh_reference','mesh_generated'}
-LOSSES={'train_loss','validation_loss','observation_before','observation_after','observation_best','visual_before','visual_candidate','visual_best','flow_loss','weak_photo_loss','weak_mesh_loss'}
+LOSSES={'train_loss','validation_loss','observation_before','observation_after','observation_best','visual_before','visual_candidate','visual_best','flow_loss','weak_photo_loss','weak_mesh_loss','photo_heldout','photo_diversity','photo_detail'}
 def number(v,lo,hi):
     return type(v) in (float,int) and math.isfinite(v) and lo<=v<=hi
 def sanitize(data):
@@ -59,6 +60,7 @@ def render(data,updated,rev):
     lines+=[f"Décision : { {'ACCEPTED':'Accepté','REJECTED':'Rejeté','PENDING':'En attente'}.get(d.get('decision'),'—') }",'',f"Corpus : {d.get('dataset','—')}. Scores expérimentaux, pas de qualification commerciale.",'', '### Observation des photos réelles (branche séparée)',f"État : {val('observation')}  ",f"Passe d’apprentissage : {val('observation_pass')} · {val('observation_mode')}  ",f"Photos examinées : {val('references_seen')} / {val('references_total')}  ",f"Perte avant / candidat : {val('observation_before')} / {val('observation_after')}  ",f"Perte conservée (ancien modèle) : {val('observation_best')}",f"Architecture : {val('photo_architecture')}  ",f"Distance visuelle avant / candidat : {val('visual_before')} / {val('visual_candidate')}  ",f"Distance visuelle conservée (plus basse = meilleure selon ce proxy) : {val('visual_best')}  ",f"Perte flow : {val('flow_loss')} · Décision : {val('observation_decision')}","Distance visuelle = statistique expérimentale, pas une mesure d'identité ou de réalisme certifié.",'','### Collecte web (photos candidates)',f"Marques découvertes : {val('web_brands')}  ",f"En attente de validation : {val('web_pending')}  ",f"Approuvées : {val('web_approved')} · Rejetées : {val('web_rejected')}",'','### Autres mesures',f"Perte d'entraînement / validation initiale : {val('train_loss')} / {val('validation_loss')}",f"Test indépendant Photo / 3D référence / 3D générée : {score('test_scores','photo')} / {score('test_scores','mesh_reference')} / {score('test_scores','mesh_generated')}",'',f"Révision : `{rev}`",'','Actualisation au mieux toutes les 60 secondes pendant les étapes instrumentées, plus début et fin. Une date ancienne ne confirme pas que le PC fonctionne. Photos, fichiers 3D, poids, identités des références, chemins, secrets et journaux bruts restent locaux.']
     if d.get('dataset')=='COLORSHIFT_WEAK_REAL':
         lines+=['','### V4 autonome (sans 3DRealCar)',f"Collecte : {val('collection_status')} · Photos réelles retenues : {val('weak_photos')}",f"Groupes catalogue : {val('weak_models')} · Validation : {val('weak_validation')} photos · Test : {val('weak_test')} photos",f"Cycles réels acceptés (cumul) : {val('weak_cycles')}",f"Pertes faibles réelles (plus bas = meilleur proxy) : Photo visible {val('weak_photo_loss')} / silhouette 3D {val('weak_mesh_loss')}","Les scores sur 100 ci-dessus sont mesurés sur le prior procédural, pas sur une géométrie réelle. Les pertes réelles ne certifient ni les angles cachés ni l'identité."]
+    if d.get('photo_architecture')=='SPATIAL_REFERENCE_256':lines+=['','### Photo V5 — validation indépendante',f"Perte vue cachée : {val('photo_heldout')} · Groupes : {val('photo_heldout_groups')}",f"Diversité : {val('photo_diversity')} · Détails internes : {val('photo_detail')} · Autorisation 3D : {val('photo_gate')}","Indicateurs expérimentaux, pas de certification de fidélité."]
     return '\n'.join(lines)+'\n'
 def send(body):
     return subprocess.run(['gh','issue','edit',str(ISSUE),'--repo',REPO,'--body',body],capture_output=True,encoding='utf-8',errors='replace',timeout=12,env={**os.environ,'GH_PROMPT_DISABLED':'1'}).returncode==0

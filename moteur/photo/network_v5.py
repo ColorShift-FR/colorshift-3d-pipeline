@@ -1,0 +1,60 @@
+"""ColorShift Photo V5: spatial reference features and explicit target-camera decoder.
+All trainable parameters are initialized locally, without pretrained generators.
+"""
+import torch
+from torch import nn
+import torch.nn.functional as F
+from cs_models import ConditionalBlock
+from cs_v4_models import cameras,VIEWS20,PRIMARY,pose_features,MAX_REFS
+VERSION=5
+SIZE=256
+class PhotoV5(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.encoder=nn.Sequential(nn.Conv2d(3,24,5,2,2),nn.GroupNorm(8,24),nn.SiLU(),
+            nn.Conv2d(24,48,3,2,1),nn.GroupNorm(8,48),nn.SiLU(),
+            nn.Conv2d(48,64,3,2,1),nn.GroupNorm(8,64),nn.SiLU())
+        self.keys=nn.Linear(64+6,64)
+        self.query=nn.Sequential(nn.Linear(4,64),nn.SiLU(),nn.Linear(64,64))
+        self.cond=nn.Sequential(nn.Linear(64+4,128),nn.SiLU(),nn.Linear(128,128))
+        self.camera_seed=nn.Linear(4,32*8*8)
+        self.spatial=nn.Conv2d(64,64,3,padding=1)
+        self.mid=ConditionalBlock(96,64)
+        self.up=nn.ModuleList([ConditionalBlock(64,48),ConditionalBlock(48,24),ConditionalBlock(24,16)])
+        self.out=nn.Conv2d(16,4,3,padding=1)
+        self.refine=nn.Sequential(nn.Conv2d(20,24,3,padding=1),nn.SiLU(),nn.Conv2d(24,4,3,padding=1))
+    def encode(self,refs,refposes):
+        if refs.ndim!=5 or not 1<=refs.shape[1]<=MAX_REFS or refs.shape[2]!=3:raise ValueError('1 to 5 RGB references required')
+        b,n=refs.shape[:2]
+        if refposes.shape!=(b,n,6):raise ValueError('Invalid reference pose layout')
+        x=F.interpolate(refs.flatten(0,1),size=(256,256),mode='bilinear',align_corners=False)
+        maps=self.encoder(x).reshape(b,n,64,32,32)
+        keys=self.keys(torch.cat([maps.mean((-1,-2)),refposes],-1))
+        return maps,keys,refposes
+    def decode(self,state,poses,resolution=256):
+        maps,keys,rp=state;b,n=poses.shape[:2]
+        if resolution not in (128,256) or poses.shape!=(b,n,4):raise ValueError('Camera layout')
+        q=self.query(poses)
+        logits=torch.einsum('bvc,brc->bvr',q,keys)/8+rp[:,None,:,5]*.7
+        # Known input poses favor spatial information from nearby views.
+        logits=logits+2*torch.einsum('bvc,brc->bvr',poses,rp[:,:,:4])*rp[:,None,:,4]
+        weights=logits.softmax(-1)
+        x=torch.einsum('bvr,brchw->bvchw',weights,maps).flatten(0,1)
+        c=self.cond(torch.cat([x.mean((-1,-2)),poses.flatten(0,1)],1))
+        seed=self.camera_seed(poses.flatten(0,1)).reshape(b*n,32,8,8)
+        # Explicit pose injection is not dependent on the global identity vector.
+        x=self.mid(torch.cat([self.spatial(F.avg_pool2d(x,2)),F.interpolate(seed,size=(16,16),mode='bilinear',align_corners=False)],1),c)
+        for block in self.up:x=block(F.interpolate(x,scale_factor=2,mode='bilinear',align_corners=False),c)
+        raw=self.out(x)
+        if resolution==256:
+            x=F.interpolate(x,scale_factor=2,mode='bilinear',align_corners=False)
+            raw=F.interpolate(raw,scale_factor=2,mode='bilinear',align_corners=False)
+            raw=raw+self.refine(torch.cat([x,raw],1))
+        a=raw[:,3:4].sigmoid()
+        return (torch.cat([raw[:,:3].sigmoid()*a,a],1)*2-1).reshape(b,n,4,resolution,resolution)
+    def forward(self,refs,poses,refposes,resolution=256):
+        return self.decode(self.encode(refs,refposes),poses,resolution)
+@torch.no_grad()
+def all_views(model,refs,refposes,chunk=2,resolution=256):
+    state=model.encode(refs,refposes);poses=cameras(refs.device)[None].expand(len(refs),-1,-1)
+    return torch.cat([model.decode(state,poses[:,i:i+chunk],resolution) for i in range(0,20,chunk)],1)
