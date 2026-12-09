@@ -1,0 +1,10 @@
+@echo off
+setlocal
+cd /d "%~dp0"
+if not exist ".venv\Scripts\python.exe" (
+  echo Environnement Python absent. Lancer INSTALLATION.bat.
+  pause
+  exit /b 2
+)
+".venv\Scripts\python.exe" -u scripts\cs_web_photos.py
+pause

@@ -14,6 +14,7 @@ from incidents import record,classify,flush
 from cs_real_observation import observe_once
 from cs_training_dashboard import update as dashboard
 from cs_curriculum import plan,loss_for_variant
+from cs_web_photos import start as start_web_collection,catalog_root as web_root,stats as web_stats
 ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local/cs-weights'
 SCORER=1
@@ -83,6 +84,7 @@ def main():
     dashboard(scores=baseline,decision='PENDING')
     save(state_path,dict(scorer=SCORER,cycle=cycle,active=current.name,scores=baseline,status='RUNNING',dataset_origin=data.get('origin','REVIEWED_CUSTOM')))
     del models,meta;gc.collect();torch.cuda.empty_cache()
+    web_stop=start_web_collection()
     done=0;pending_refs=False;accepted_count=0;rejected_count=0
     stage_rejections={'photo':0,'mesh':0}
     while (not a.cycles or done<a.cycles) and (not a.patience or stale<a.patience or pending_refs):
@@ -143,6 +145,10 @@ def main():
         del models,meta,candidate;gc.collect();torch.cuda.empty_cache()
         try:
             dashboard(phase='OBSERVATION',stage='photo',batch=None,batches=None)
+            try:
+                root=web_root()
+                if root:dashboard(**web_stats(root))
+            except (OSError,ValueError,TypeError):pass
             observation_status=observe_once(current,device=device,batch=a.batch)
             pending_refs=observation_status=='MORE_PHOTOS'
             dashboard(observation=observation_status)
@@ -150,6 +156,7 @@ def main():
             dashboard(observation='BLOCKED')
             pending_refs=False;print('Observation references bloquee : '+type(e).__name__,flush=True);record('photo',classify(e));flush()
         gc.collect();torch.cuda.empty_cache()
+    web_stop.set()
     status='PLATEAU' if a.patience and stale>=a.patience else 'CYCLES_COMPLETE'
     # Test split is not used to select checkpoints. Report only on normal loop completion.
     models,meta=load_pair(current,ds_hash,device)

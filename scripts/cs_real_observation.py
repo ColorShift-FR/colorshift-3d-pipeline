@@ -10,6 +10,7 @@ from cs_photo_flow import FLOW_VERSION,SIZE,CSPhotoFlow,flow_loss,generate,visua
 from cs_reference_download import CONFIG,ROOT,verified_catalog_rows
 from train_colorshift import atomic_torch
 from cs_training_dashboard import update as dashboard
+from cs_web_photos import approved_rows
 
 def reference_rows(root):
     return verified_catalog_rows(root)[0]
@@ -90,6 +91,7 @@ def observe_once(base_folder,device='cuda',limit=32,batch=2):
     # New license classes must never inherit an old approval. Newly downloaded files require review.
     approved=config.get('approved_files')
     rows=[r for r in rows if (not r['license'].startswith('CC-BY-SA-') or config.get('allow_sharealike') is True) and (approved is None or r['id']+':'+r['sha256'] in approved)]
+    rows+=approved_rows(root,rows)
     train=[r for r in rows if r['split']=='train'];val=[r for r in rows if r['split']=='validation']
     if not train or not val:
         print('References : corpus train/validation insuffisant.',flush=True);return 'WAITING_FOR_DATA'

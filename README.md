@@ -47,3 +47,5 @@ ENTRAINER.bat : apprentissage autonome avec points, alternance Photo/3D, conserv
 ENTRAINER.bat sélectionne --focus photo pendant l'acquisition des références 3D. Le réseau 3D est évalué pour non-régression, sans nouvel entraînement de ses poids. La branche d'observation réelle continue à apprendre par lots équilibrés même après la première lecture de toutes les photos approuvées, avec taux d'apprentissage variable et validation fixe. Aperçu d'images générées localement : local/reference-observation/apercu-photo.png. Aucun résultat visuel envoyé sur GitHub.
 
 Photo V2 expérimental : nouvel apprentissage global 64px depuis bruit, meilleure distance sur images générées conservée, anciens checkpoints intacts. Aperçu local : local/reference-observation/apercu-photo-v2.png. Voir GENERATION.md. La distance visuelle est un proxy, pas une certification.
+
+Collecte web mondiale : ENTRAINER.bat présélectionne des photos Commons pendant l'apprentissage ; VERIFIER_PHOTOS_WEB.bat contrôle les candidates avant intégration automatique. Voir REFERENCES.md. Aucune approbation automatique des identités ou du nombre de véhicules.
