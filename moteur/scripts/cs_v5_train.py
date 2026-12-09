@@ -23,15 +23,15 @@ ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'v6-2k-weights'
 LEGACY=ROOT/'local'/'v5-weights'
 MODE='PHOTO_FIRST_POSE_2K_V6'
-METRICS_VERSION=4
-def calibrated(manifest,row,rng,device):
+METRICS_VERSION=5
+def calibrated(manifest,row,rng,device,unknown_refs=False):
     first=rng.randrange(20)
     az,el=VIEWS20[first]
     candidates=[j for j,(a,e) in enumerate(VIEWS20) if min((a-az)%360,(az-a)%360)>=90 or abs(e-el)>=40]
     targets=[first,rng.choice(candidates)]
     ref_indices=rng.sample([j for j in range(20) if j not in targets],rng.choice([2,4]))
     refs=torch.stack([reference(rgba(safe_path(manifest.parent,row['images'][VIEWS.index(VIEWS20[j])]),256)) for j in ref_indices])[None].to(device)
-    poses=torch.stack([pose_features(VIEWS20[j]) for j in ref_indices])[None].to(device)
+    poses=torch.stack([pose_features(None,True) if unknown_refs else pose_features(VIEWS20[j]) for j in ref_indices])[None].to(device)
     target=torch.stack([rgba(safe_path(manifest.parent,row['images'][VIEWS.index(VIEWS20[j])])) for j in targets]).to(device)
     return refs,poses,cameras(device)[targets][None],target
 def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
@@ -46,16 +46,26 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
     from shared.weak import canonical
     size=min(256,target.shape[-1])
     p=canonical(pred[0],size)[None];t=canonical(low_target,size)[None]
-    loss=appearance(p,t)
-    metrics=target_quality(p,t)
+    # Catalogue cutouts already share a centered canvas. Cropping predictions
+    # to their own mask alone hides size and framing errors from the optimizer.
+    raw=F.interpolate(pred,size=(size,size),mode='area') if pred.shape[-1]!=size else pred
+    aligned_loss=appearance(p,t)
+    if held:
+        loss=aligned_loss+.5*appearance(raw,low_target[None])
+    else:
+        # Same source, same pixels: learn visible wheels, lights, glazing and
+        # exact foreground, not just a plausible average silhouette.
+        loss=appearance(raw,low_target[None])+aligned_loss
+    metrics=target_quality(raw,low_target[None])
     if perceptual is not None:
         lp,sim=perceptual(p,t)
         loss=loss+.25*lp+.2*(1-sim)
         metrics.update(lpips=float(lp.detach()),dino=float(sim.detach()))
     metrics['hr_level']=0
     if target.shape[-1]>=512 and rng is not None:
-        native=canonical(target,target.shape[-1])
-        base=canonical(pred[0],256)[None]
+        # Use the same coordinates as tiled inference.
+        native=target
+        base=pred
         pose=cameras(device)[j:j+1]
         seed=rng.randrange(2**30)
         hr,level=patch_loss(model,base,pose,native,random.Random(seed),last_only=validation)
@@ -71,6 +81,11 @@ def evaluate(model,manifest,rows,held,device,perceptual=None):
     model.eval();rng=random.Random(519);cal=[];q=[];real=[];photo=[];pose_scores=[]
     for row in rows:
         refs,poses,cam,target=calibrated(manifest,row,rng,device)
+        pred=model(refs,cam,poses)[0]
+        cal.append(float(appearance(pred,target)+angle_loss(pred,target)))
+        a=pose_accuracy(pred,target)
+        if a is not None:pose_scores.append(float(a))
+        refs,poses,cam,target=calibrated(manifest,row,rng,device,unknown_refs=True)
         pred=model(refs,cam,poses)[0]
         cal.append(float(appearance(pred,target)+angle_loss(pred,target)))
         a=pose_accuracy(pred,target)
@@ -155,8 +170,9 @@ def main():
         torch.cuda.empty_cache();status,rows=collect(a.budget);model.to(device)
         if perceptual is not None:perceptual.to(device)
         cycle+=1;run+=1;rng=random.Random(731+cycle)
-        tr=exercises(rows,'train',731+cycle,20,True)+self_exercises(rows,'train',901+cycle,8)
-        rng.shuffle(tr)
+        hidden=exercises(rows,'train',731+cycle,20,False)
+        visible=self_exercises(rows,'train',901+cycle,20)
+        tr=hidden+visible
         val=exercises(rows,'validation',519,12,False)
         dashboard(dataset='COLORSHIFT_WEAK_REAL',photo_architecture='POSE_PROGRESSIVE_2048',focus='photo',stage='photo',cycle=cycle,phase='TRAINING',weak_photos=len(rows),weak_validation=sum(r['split']=='validation' for r in rows),weak_test=sum(r['split']=='test' for r in rows),weak_models=len({r['group'] for r in rows}),collection_status=status)
         # Compare on the same held-out exercises each cycle, independently of mesh.
@@ -167,15 +183,16 @@ def main():
         model.train();tasks=prior['train'].copy();rng.shuffle(tasks)
         steps=48 if not tr else max(48,3*len(tr))
         # Prefer actual high-resolution targets in the real-photo exercises.
-        tr.sort(key=lambda e:e[1].get('weak_mask_quality',{}).get('target_resolution',256),reverse=True)
+        # The exercise selectors already prioritize ordinary vehicles and native detail.
         for i in range(steps):
             opt.zero_grad(set_to_none=True)
             hr_level=0
             if tr and i%3==0:
-                ex=tr[(i//3)%len(tr)]
+                pool=visible if (i//3)%2==0 and visible else (hidden or visible)
+                ex=pool[(i//6)%len(pool)]
                 loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng);hr_level=m['hr_level'];kind='photo reelle cachee' if ex[2] else 'auto-reconstruction visible'
             else:
-                refs,poses,cam,target=calibrated(manifest,tasks[i%len(tasks)],rng,device)
+                refs,poses,cam,target=calibrated(manifest,tasks[i%len(tasks)],rng,device,unknown_refs=(i%2==0))
                 pred=model(refs,cam,poses)[0];loss=appearance(pred,target)+4*angle_loss(pred,target);kind='angles calibres + anti-collapse'
             if not torch.isfinite(loss):raise ValueError('Nonfinite V5 loss')
             loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step()
