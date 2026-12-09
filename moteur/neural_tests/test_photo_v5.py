@@ -4,9 +4,9 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import torch
 from cs_v4_models import cameras,pose_features
 from photo.network_v5 import PhotoV5,all_views
-from photo.losses_v5 import appearance,angle_loss,view_quality
+from photo.losses_v5 import appearance,angle_loss,view_quality,target_quality
 from photo.data_v5 import exercises,reference
-from cs_v5_train import ready
+from cs_v5_train import ready,METRICS_VERSION
 class PhotoV5Tests(unittest.TestCase):
     def test_native_forward_backward_and_pose(self):
         torch.set_num_threads(2);torch.manual_seed(4)
@@ -36,3 +36,18 @@ class PhotoV5Tests(unittest.TestCase):
     def test_reference_composite(self):
         x=torch.full((4,2,2),-1.)
         self.assertTrue(torch.equal(reference(x),torch.zeros(3,2,2)))
+    def test_texture_and_real_validation(self):
+        target=torch.full((1,4,64,64),-1.)
+        target[:,3,12:52,8:56]=1.
+        target[:,:3,12:52,8:56]=0.
+        target[:,:3,12:52,8:56:2]=.8
+        flat=target.clone();flat[:,:3,12:52,8:56]=.4
+        self.assertGreater(float(appearance(flat,target)),float(appearance(target,target)))
+        self.assertAlmostEqual(target_quality(target,target)['iou'],1.)
+        self.assertLess(target_quality(flat,target)['texture_ratio'],.1)
+        m=dict(metrics_version=METRICS_VERSION,heldout_groups=2,heldout_loss=.2,
+               passed_fraction=1.,diversity=.08,detail=.04,iou=.8,rgb_error=.1,
+               texture_ratio=1.,lpips=.2,dino=.85)
+        self.assertTrue(ready(m))
+        for key,value in [('lpips',None),('dino',.5),('iou',.5),('texture_ratio',.1),('metrics_version',1)]:
+            self.assertFalse(ready({**m,key:value}))
