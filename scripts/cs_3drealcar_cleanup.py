@@ -194,6 +194,35 @@ def automatic_plan(root,folder,rows,detector):
     plan.update(schema=3,reviewed=False,automatic=True,detector=DETECTOR,quality_reasons=dict(rejects))
     return plan,dict(status='READY',photos=len(rows),eligible=len(passing),selected=len(chosen),reasons=dict(rejects))
 
+def purge_rejected(root,folder,rows,report):
+    """Delete the whole rejected scan, never a partial or unanalysed scan."""
+    import shutil
+    verify_scope(root,folder)
+    if report.get('status')!='SKIPPED_TOO_FEW_CONFIDENT_VIEWS':
+        raise ValueError('Only fully analysed rejected scans may be removed')
+    if not rows or len(rows)!=report.get('photos') or report.get('selected',MIN_AUTO_KEEP)>=MIN_AUTO_KEEP:
+        raise ValueError('Incomplete rejection evidence')
+    if set(r['name'] for r in rows)!={p.name for _,p in frames_in(folder)}:
+        raise ValueError('Scan content changed')
+    for r in rows:validate_entry(folder,r)
+    # Refuse links/reparse points anywhere in a scan before recursively deleting.
+    count=0;size=0
+    for current,dirs,files in os.walk(folder,followlinks=False):
+        for name in dirs+files:
+            p=Path(current)/name
+            if not ordinary(p):raise ValueError('Linked or inaccessible scan member')
+        for name in files:
+            p=Path(current)/name
+            count+=1;size+=p.stat().st_size
+    OUT.mkdir(parents=True,exist_ok=True)
+    journal=OUT/'suppression-journal.jsonl'
+    with journal.open('a',encoding='utf-8') as f:
+        f.write(json.dumps({'scan':folder.name,'action':'purge_rejected_started','reason':'insufficient_confident_views','files':count,'bytes':size})+'\n');f.flush()
+    shutil.rmtree(folder)
+    with journal.open('a',encoding='utf-8') as f:
+        f.write(json.dumps({'scan':folder.name,'action':'purge_rejected_completed','files':count,'bytes':size})+'\n')
+    return dict(status='REJECTED_SCAN_DELETED',photos_deleted=len(rows),files_deleted=count,bytes_deleted=size)
+
 def automatic_cleanup(root,folders,allow_delete):
     # Load and verify the detector before any deletion. No network uploads.
     detector=VehicleDetector()
@@ -212,6 +241,8 @@ def automatic_cleanup(root,folders,allow_delete):
                 if allow_delete:
                     report.update(apply(root,data,detector=detector))
                     report['status']='PARTIAL_ERROR' if report['errors'] else 'CLEANED'
+            elif allow_delete and report.get('status')=='SKIPPED_TOO_FEW_CONFIDENT_VIEWS' and rows:
+                report.update(purge_rejected(root,folder,rows,report))
             reports.append(report)
             print(json.dumps(report,ensure_ascii=False),flush=True)
         except (OSError,ValueError,RuntimeError) as e:
@@ -324,6 +355,6 @@ def main():
     if a.review:
         review(root,folders,a.delete);return 0
     print('MODE AUTOMATIQUE : '+('SUPPRESSION DEFINITIVE sans corbeille' if a.delete else 'ANALYSE sans suppression'),flush=True)
-    print('Maximum 20 photos ; dossiers insuffisamment fiables intacts. Aucun apprentissage pendant le tri.',flush=True)
+    print('Maximum 20 photos ; scans analyses et rejetes supprimes integralement. Erreurs techniques : aucun effacement du scan non analyse.',flush=True)
     return automatic_cleanup(root,folders,a.delete)
 if __name__=='__main__':raise SystemExit(main())
