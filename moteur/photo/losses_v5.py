@@ -60,19 +60,38 @@ def target_quality(pred,target):
 def angle_loss(pred,target):
     # Compare differences between actual calibrated targets; not arbitrary diversity.
     p=resize(pred,64);t=resize(target,64)
-    return F.l1_loss(p[0]-p[1],t[0]-t[1])
+    # Ordered target differences plus a margin against the swapped camera labels.
+    direct=(p-t).abs().mean()
+    swapped=(p-t.flip(0)).abs().mean()
+    separation=(t[0]-t[1]).abs().mean()
+    return F.l1_loss(p[0]-p[1],t[0]-t[1])+2*F.relu(.5*separation+direct-swapped)
+
+@torch.no_grad()
+def pose_accuracy(pred,target):
+    p=resize(pred,64);t=resize(target,64)
+    gap=(t[0]-t[1]).abs().mean()
+    if float(gap)<.01:return None
+    direct=(p-t).abs().mean();swapped=(p-t.flip(0)).abs().mean()
+    return float(swapped-direct)>=float(.25*gap)
 @torch.no_grad()
 def view_quality(views):
     if views.ndim!=4 or views.shape[:2]!=(20,4) or not torch.isfinite(views).all():return {'passed':False,'diversity':0.,'detail':0.,'framing':False}
     v=resize(views,128);rgb,a=rgb_alpha(v);rgb=rgb.clamp(0,1);mask=a>.5
     area=mask.float().mean((1,2,3))
     framing=bool(((area>.035)&(area<.85)).all() and not (mask[:,:,0,:].any() or mask[:,:,-1,:].any() or mask[:,:,:,0].any() or mask[:,:,:,-1].any()))
-    pairs=[(0,14),(3,15),(0,12),(3,13),(6,9)]
-    diversity=float(torch.stack([(v[i]-v[j]).abs().mean() for i,j in pairs]).mean())
+    pairs=[(0,3),(1,4),(2,5),(6,9),(7,10),(8,11),(12,13),(0,14),(3,15),(0,12),(3,13)]
+    distances=torch.stack([(v[i]-v[j]).abs().mean() for i,j in pairs])
+    diversity=float(distances.mean())
+    # Suppress mere brightness/color changes: compare mask and locally normalized luminance.
+    lum=(rgb.mean(1,keepdim=True)*a)
+    mu=lum.mean((-1,-2),keepdim=True)
+    lum=(lum-mu)/lum.std((-1,-2),keepdim=True).clamp_min(.03)
+    shape_dist=torch.stack([.5*(a[i]-a[j]).abs().mean()+.1*(lum[i]-lum[j]).abs().mean() for i,j in pairs])
+    angle_fraction=float(((distances>=.035)&(shape_dist>=.025)).float().mean())
     # Interior RGB edges only; the silhouette itself cannot supply the detail score.
     dx,dy=gradients(rgb);mx=mask[:,:,:,1:]&mask[:,:,:,:-1];my=mask[:,:,1:,:]&mask[:,:,:-1,:]
     per_view=((dx.abs()*mx).sum((1,2,3))+(dy.abs()*my).sum((1,2,3)))/(3*(mx.sum((1,2,3))+my.sum((1,2,3))).clamp_min(1))
     detail=float(per_view.mean())
     detail_min=float(per_view.min())
-    return {'passed':framing and diversity>=.025 and detail>=.012 and detail_min>=.006,
-            'diversity':diversity,'detail':detail,'detail_min':detail_min,'framing':framing}
+    return {'passed':framing and diversity>=.05 and angle_fraction>=.8 and detail>=.015 and detail_min>=.008,
+            'diversity':diversity,'angle_fraction':angle_fraction,'detail':detail,'detail_min':detail_min,'framing':framing}
