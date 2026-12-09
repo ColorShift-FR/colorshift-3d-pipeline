@@ -215,7 +215,7 @@ def json_endpoint(url,host):
     if p.scheme!='https' or p.hostname!=host or p.username or p.password:raise ValueError('Untrusted endpoint')
     time.sleep(1)
     try:
-        with urlopen(Request(url,headers={'User-Agent':UA,'Accept':'application/json'}),timeout=15 if host=='carapi.trustcar.info' else 30) as response:
+        with urlopen(Request(url,headers={'User-Agent':UA,'Accept':'application/json'}),timeout=20) as response:
             if urlparse(response.geturl()).hostname!=host:raise ValueError('Untrusted redirect')
             raw=response.read(2*1024**2+1)
         if len(raw)>2*1024**2:raise ValueError('Provider response too large')
@@ -229,29 +229,57 @@ def json_endpoint(url,host):
         raise
 
 def provider_error_detail(exc):
-    host=getattr(exc,'provider_host','CarAPI/Wikidata')
+    host=getattr(exc,'provider_host','Wikidata/direct')
     reason=getattr(exc,'reason',exc)
     if isinstance(exc,HTTPError):reason=f'HTTP {exc.code}: {reason}'
     detail=' '.join(str(reason).split())[:300]
     return f'{host} | {type(exc).__name__} | {detail}'
-def carapi_photo(make,model,year=None):
-    params={'make':make,'model':model,'format':'json'}
-    if year:params['year']=year
-    try:
-        meta=json_endpoint('https://carapi.trustcar.info/getImage?'+urlencode(params),'carapi.trustcar.info')
-    except HTTPError as exc:
-        # The documented negative response is HTTP 404, not a network outage.
-        if exc.code==404:return None
-        raise
-    ident=meta.get('reference','')
-    if meta.get('found') is not True or meta.get('source')!='wikimedia' or not re.fullmatch(r'Q[1-9][0-9]*',str(ident)):return None
-    # Resolve the current Wikidata P18 Commons filename, not a hotlink.
-    # This may differ from CarAPI's cached image. Recheck all live Commons rights.
-    entity=json_endpoint('https://www.wikidata.org/w/api.php?'+urlencode({'action':'wbgetentities','ids':ident,'props':'claims','format':'json'}),'www.wikidata.org')
-    claims=entity.get('entities',{}).get(ident,{}).get('claims',{}).get('P18',[])
-    filename=next((c.get('mainsnak',{}).get('datavalue',{}).get('value') for c in claims if c.get('rank')!='deprecated' and isinstance(c.get('mainsnak',{}).get('datavalue',{}).get('value'),str)),None)
+WIKIDATA_API='https://www.wikidata.org/w/api.php'
+VEHICLE_CLASSES={'Q3231690','Q59773381','Q29048322'}
+
+def wikidata_query(**params):
+    result=json_endpoint(WIKIDATA_API+'?'+urlencode({**params,'format':'json','maxlag':5}),'www.wikidata.org')
+    if 'error' in result:raise RuntimeError('Wikidata API: '+str(result['error'].get('code','unknown')))
+    return result
+
+def claim_values(entity,prop):
+    claims=entity.get('claims',{}).get(prop,[])
+    claims=sorted(claims,key=lambda c:c.get('rank')=='preferred',reverse=True)
+    return [c.get('mainsnak',{}).get('datavalue',{}).get('value') for c in claims if c.get('rank')!='deprecated']
+
+def wikidata_photo(make,model,year=None):
+    """Conservative equivalent of the hosted CarAPI image resolver.
+    Exact normalized model name, vehicle class, unique entity and a real P18.
+    No claim of verified generation, camera or identity.
+    """
+    name=' '.join((make.strip(),model.strip())).strip()
+    if not make.strip() or not model.strip() or len(name)>160:return None
+    # Do not silently substitute another model year.
+    if year:return None
+    found=wikidata_query(action='wbsearchentities',search=name,language='en',type='item',limit=10)
+    if not isinstance(found.get('search'),list):raise ValueError('Invalid Wikidata search response')
+    ids=list(dict.fromkeys(r['id'] for r in found['search'] if re.fullmatch(r'Q[1-9][0-9]*',str(r.get('id','')))))
+    if not ids:return None
+    result=wikidata_query(action='wbgetentities',ids='|'.join(ids),props='labels|aliases|claims',languages='en|fr')
+    entities=result.get('entities')
+    if not isinstance(entities,dict):raise ValueError('Invalid Wikidata entity response')
+    matches=[]
+    for ident,entity in entities.items():
+        labels=[v.get('value','') for v in entity.get('labels',{}).values()]
+        aliases=[v.get('value','') for vs in entity.get('aliases',{}).values() for v in vs]
+        if key(name) not in {key(x) for x in labels+aliases}:continue
+        classes={v.get('id') for prop in ('P31','P279') for v in claim_values(entity,prop) if isinstance(v,dict)}
+        if not classes&VEHICLE_CLASSES:continue
+        matches.append((ident,entity))
+    if len(matches)!=1:return None
+    ident,entity=matches[0]
+    filename=next((v for v in claim_values(entity,'P18') if isinstance(v,str) and v.lower().endswith(('.jpg','.jpeg','.png'))),None)
     if not filename:return None
-    return {'filename':filename,'provider':'CarAPI/Wikidata','provider_reference':ident}
+    return {'filename':filename,'provider':'Wikidata/direct','provider_reference':ident}
+
+# Compatibility for scripts and callers using the former function name.
+def carapi_photo(make,model,year=None):
+    return wikidata_photo(make,model,year)
 
 def fallback_candidate(make,model,year,detector,blocked,seen,group=None):
     row=carapi_photo(make,model,year)
@@ -281,10 +309,10 @@ def collect_for(name,limit=4,group=None,confirm=confirm_candidate,allow_fallback
         if group:
             parts=group.split('/');make=parts[0].replace('-',' ');model=' '.join(x.replace('-',' ') for x in parts[1:])
         else:
-            make=input('Marque exacte pour CarAPI : ').strip();model=input('Modele/generation exacts : ').strip()
+            make=input('Marque exacte pour Wikidata : ').strip();model=input('Modele/generation exacts : ').strip()
         if make and model:
             try:
-                print('Source prioritaire : CarAPI/Wikidata',flush=True)
+                print('Source prioritaire : Wikidata direct',flush=True)
                 candidate=fallback_candidate(make,model,None,detector,blocked,seen,group=group)
                 if candidate:
                     seen.append(candidate['meta']['quality']['dhash'])
@@ -293,7 +321,7 @@ def collect_for(name,limit=4,group=None,confirm=confirm_candidate,allow_fallback
                 if e.code in (429,503):
                     print('Limitation du fournisseur : collecte arretee.',flush=True);limited=True
             except (OSError,ValueError,RuntimeError) as e:
-                print('CarAPI indisponible : '+provider_error_detail(e),flush=True)
+                print('Wikidata indisponible : '+provider_error_detail(e),flush=True)
     for row in records(group)[:MAX_CANDIDATES] if group and not limited else []:
         if len(accepted)>=limit:break
         try:candidate=cache_candidate(row,group,detector,blocked,seen)
