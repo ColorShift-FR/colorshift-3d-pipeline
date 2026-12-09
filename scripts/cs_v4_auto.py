@@ -11,11 +11,12 @@ from cs_random_references import AUTO,collect_round,read_state,valid_records,mod
 from cs_synthetic import build as build_prior
 from cs_dataset import load_manifest,digest,image_tensor
 from cs_reference_download import save
-from cs_v4_models import VERSION,PhotoV4,MeshV3,MAX_REFS
+from cs_v4_models import VERSION,PhotoV4,MeshV3,MAX_REFS,pose_features
 from cs_v4_train import Vehicles,score,train_stage,clone,ref_tensor
 from cs_v4_weak import weak_photo_loss,weak_mesh_loss
 from train_colorshift import atomic_torch
 from cs_training_dashboard import update as dashboard
+from cs_training_preview import init_preview,publish_preview
 
 WEIGHTS=AUTO.parent/'v4-auto-weights'
 PRIOR_ROOT=AUTO/'prior-60'
@@ -49,6 +50,22 @@ def real_input(row,device,rows=None):
     refs=torch.stack([ref_tensor(Path(r['path'])) for r in selected])[None].to(device)
     target=image_tensor(Path(row['target'])).to(device)
     return refs,target
+
+def show_preview(photo,mesh,rows,loader,device,status,anchor=None):
+    """Show actual inputs and outputs; never block training on the UI."""
+    try:
+        if anchor is None:anchor=next((r for r in rows if r['split']=='train'),None)
+        if anchor is not None:
+            selected=reference_set(anchor,rows)
+            refs=torch.stack([ref_tensor(Path(r['path'])) for r in selected])[None].to(device)
+            poses=torch.stack([pose_features(None,i==0) for i in range(len(selected))])[None].to(device)
+            publish_preview(photo,mesh,refs,poses,anchor['group'],status+' — références catalogue, identité non vérifiée.',selected)
+        else:
+            refs,poses,_,_=loader.dataset[0]
+            publish_preview(photo,mesh,refs[None].to(device),poses[None].to(device),'Véhicule procédural fictif',status+' — exercice synthétique de validation, aucune référence réelle disponible.')
+    except Exception as e:
+        print('Apercu local non actualise : '+type(e).__name__,flush=True)
+        if torch.cuda.is_available():torch.cuda.empty_cache()
 
 def synthetic_metrics(photo,mesh,loader,device):
     _,p=score(photo,loader,'photo',device)
@@ -120,9 +137,9 @@ def publish(photo,mesh,ds,cycle,weak_cycles,metrics,real,counts):
     save(WEIGHTS/'active.json',info)
     return info
 
-def bootstrap(loaders,ds,device,epochs):
+def bootstrap(loaders,ds,device,epochs,rows):
     folder=WEIGHTS/'bootstrap';folder.mkdir(exist_ok=True)
-    def stage(name,model,n,photo=None,initial=None):
+    def stage(name,model,n,photo=None,initial=None,on_epoch=None):
         target=folder/(name+'.pt')
         done=0
         if target.is_file():
@@ -130,13 +147,21 @@ def bootstrap(loaders,ds,device,epochs):
             done=len(c.get('history',[]))
             if done>=n:
                 model.load_state_dict(c['weights']);return model.eval().to(device)
-        return train_stage(name,model,loaders,folder,device,n-done,ds,photo,initial)
+        return train_stage(name,model,loaders,folder,device,n-done,ds,photo,initial,on_epoch)
     dashboard(phase='INITIAL_TRAINING',stage='mesh')
     mesh=stage('mesh',MeshV3(),epochs)
-    initial=clone(mesh);del mesh;torch.cuda.empty_cache()
+    initial=clone(mesh);mesh.cpu();torch.cuda.empty_cache()
     dashboard(phase='INITIAL_TRAINING',stage='photo')
-    photo=stage('photo',PhotoV4(),epochs)
-    mesh=stage('mesh-adapt',MeshV3(),max(2,epochs//4),photo,initial)
+    def photo_epoch(model,epoch):
+        try:
+            mesh.to(device)
+            show_preview(model,mesh,rows,loaders['validation'],device,f'Initialisation Photo — époque {epoch}, IA 3D entraînée sur le prior')
+        except Exception as e:
+            print('Apercu initial indisponible : '+type(e).__name__,flush=True)
+        finally:mesh.cpu();torch.cuda.empty_cache()
+    photo=stage('photo',PhotoV4(),epochs,on_epoch=photo_epoch)
+    del mesh
+    mesh=stage('mesh-adapt',MeshV3(),max(2,epochs//4),photo,initial,on_epoch=lambda model,epoch:show_preview(photo,model,rows,loaders['validation'],device,f'Adaptation 3D — époque {epoch}'))
     return photo,mesh
 
 def counts(rows):
@@ -161,6 +186,7 @@ def main():
     if shutil.disk_usage(AUTO).free<MIN_FREE:dashboard(force=True,status='DISK_LOW',phase='FINISHED');return 2
     device='cuda';torch.manual_seed(42);random.seed(42)
     dashboard(dataset='COLORSHIFT_WEAK_REAL',focus='both',photo_architecture='MULTI_REFERENCE_128',phase='CORPUS')
+    init_preview()
     status,rows=collect(a.budget)
     print('Apprentissage autonome : aucune dependance 3DRealCar. Geometrie procedurale originale + photos reelles faiblement supervisees.',flush=True)
     manifest=build_prior(PRIOR_ROOT,count=60,seed=2026,size=64)
@@ -169,10 +195,11 @@ def main():
     loaders={s:DataLoader(Vehicles(manifest,data['samples'],s),batch_size=1,shuffle=s=='train',num_workers=0) for s in ('train','validation','test')}
     active=load_active(ds,device)
     if active is None:
-        photo,mesh=bootstrap(loaders,ds,device,a.bootstrap_epochs)
+        photo,mesh=bootstrap(loaders,ds,device,a.bootstrap_epochs,rows)
         initial=synthetic_metrics(photo,mesh,loaders['validation'],device)
         info=publish(photo,mesh,ds,0,0,initial,None,counts(rows))
     else:photo,mesh,info=active
+    show_preview(photo,mesh,rows,loaders['validation'],device,'Paire conservée — cycle '+str(info.get('cycle',0)))
     state_path=AUTO/'training-state.json'
     state=json.loads(state_path.read_text(encoding='utf-8')) if state_path.is_file() else {}
     cycle=max(int(state.get('cycle',0)),int(info.get('cycle',0)))
@@ -205,8 +232,11 @@ def main():
                 weak_cycles+=1;yes+=1
                 info=publish(photo,mesh,ds,cycle,weak_cycles,new,new_real,c)
                 keep=new;real_keep=new_real
+                show_preview(photo,mesh,rows,loaders['validation'],device,f'Cycle {cycle} — candidat accepté, exercice TRAIN',real_train[-1])
             else:
-                no+=1;photo.load_state_dict(old_photo);mesh.load_state_dict(old_mesh)
+                no+=1
+                show_preview(photo,mesh,rows,loaders['validation'],device,f'Cycle {cycle} — candidat rejeté, exercice TRAIN (poids non conservés)',real_train[-1])
+                photo.load_state_dict(old_photo);mesh.load_state_dict(old_mesh)
                 keep=old;real_keep=old_real
             del old_photo,old_mesh
             dashboard(force=True,phase='CYCLE_DONE',stage='both',decision='ACCEPTED' if decision else 'REJECTED',scores=keep,candidate=new,accepted=yes,rejected=no,weak_cycles=weak_cycles,weak_photo_loss=real_keep['photo_visible_loss'],weak_mesh_loss=real_keep['mesh_silhouette_loss'])
@@ -214,6 +244,7 @@ def main():
             record={'cycle':cycle,'decision':'ACCEPTED' if decision else 'REJECTED','synthetic_validation':keep,'real_weak_validation':real_keep,'candidate_synthetic':new,'candidate_real_weak':new_real,'reference_counts':c}
         else:
             print(f'Collecte en cours : {len(real_train)} groupes train / {len(real_val)} groupes validation. Pas de validation reelle suffisante pour modifier les poids.',flush=True)
+            show_preview(photo,mesh,rows,loaders['validation'],device,f'Cycle {cycle} — collecte, pas de mise à jour des poids')
             record={'cycle':cycle,'decision':'WAITING_FOR_REAL_VALIDATION','reference_counts':c}
         with (AUTO/'cycles.jsonl').open('a',encoding='utf-8') as f:f.write(json.dumps(record)+'\n')
         save(state_path,{'cycle':cycle,'weak_cycles':weak_cycles})

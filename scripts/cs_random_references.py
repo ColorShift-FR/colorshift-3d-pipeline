@@ -52,7 +52,7 @@ def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1):
     for pool in pools.values():rng.shuffle(pool)
     result=[]
     # Ensure held-out examples are collected as well as training samples.
-    order=('validation','train','train','test','train','train','train','train')
+    order=('validation','train','test','train','train','train','train','train')
     while len(result)<limit and any(pools.values()):
         for split in order:
             if pools[split] and len(result)<limit:result.extend(pools[split].pop()[:limit-len(result)])
