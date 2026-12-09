@@ -62,7 +62,8 @@ def publish_preview(photo,mesh,refs,poses,title,status,meta=None,out=OUT,view_fn
         body='<div class="status"><strong>'+esc(title)+'</strong><p>'+esc(status)+'</p><p class="muted">Dernière création : '+esc(stamp)+'</p></div><h2>1. Références utilisées ('+str(len(ref_fig))+' / 5)</h2><div class="grid refs">'+''.join(ref_fig)+'</div><h2>2. IA Photo — 20 vues réellement générées</h2><div class="grid">'+''.join(figs)+'</div><h2>3. IA 3D — reconstruction des 20 vues</h2>'
         if heldout is not None:body+='<h2>Photo cible exclue des entrées (exercice de comparaison)</h2><div class="grid refs">'+figure(tensor_image(heldout),'Cible réelle ou procédurale selon exercice ; pose réelle inconnue')+'</div>'
         result=surface(vox) if vox is not None else None
-        if result is None:body+='<div class="status">Aucune surface exploitable au seuil de 0,5. Pas de modèle inventé pour remplacer la sortie.</div>'
+        if not allowed:body+='<div class="status">IA 3D non exécutée : poids indisponibles ou contrôle Photo insuffisant.</div>'
+        elif result is None:body+='<div class="status">Aucune surface exploitable au seuil de 0,5. Pas de modèle inventé pour remplacer la sortie.</div>'
         else:
             verts,faces=result
             temp=out/'brouillon.tmp';export_glb(temp,verts,faces);temp.replace(out/'brouillon.glb')
