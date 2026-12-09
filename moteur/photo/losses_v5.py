@@ -29,7 +29,34 @@ def appearance(pred,target,align=False):
         return (((x-mu).square()*m).sum((-1,-2))/m.sum((-1,-2)).clamp_min(1)+1e-6).sqrt()
     texture=F.l1_loss(contrast(p,fg),contrast(t,fg))
     mask=F.l1_loss(pa,ta)+1-(2*(pa*ta).sum()+1)/(pa.sum()+ta.sum()+1)
-    return 2.5*rgb+comp+3*edge+1.5*texture+.65*mask
+    # Match local interior gradients and their amplitude, not only the outer contour.
+    interior=(ta>.8).float()
+    local=0.
+    for scale in (1,2,4):
+        pp,tt,mm=p,t,interior
+        if scale>1:
+            pp,tt,mm=(F.avg_pool2d(v,scale) for v in (pp,tt,mm))
+        for dp,dt,w in zip(gradients(pp),gradients(tt),
+                (mm[:,:,:,1:]*mm[:,:,:,:-1],mm[:,:,1:,:]*mm[:,:,:-1,:])):
+            local+=(((dp-dt).abs()+.5*(dp.abs()-dt.abs()).abs())*w).sum()/(3*w.sum().clamp_min(1))
+    return 2.5*rgb+comp+3*edge+1.5*texture+.45*mask+2*local/3
+
+@torch.no_grad()
+def target_quality(pred,target):
+    """Single aligned real target, not a proof of pose or identity."""
+    p,pa=rgb_alpha(pred);t,ta=rgb_alpha(target)
+    p,t=p.clamp(0,1),t.clamp(0,1)
+    pm,tm=pa>.5,ta>.5
+    iou=float((pm&tm).sum()/(pm|tm).sum().clamp_min(1))
+    common=pm&tm
+    error=float(((p-t).abs()*common).sum()/(3*common.sum().clamp_min(1))) if common.any() else 1.
+    def energy(x,m):
+        dx,dy=gradients(x)
+        mx=m[:,:,:,1:]&m[:,:,:,:-1];my=m[:,:,1:,:]&m[:,:,:-1,:]
+        return ((dx.abs()*mx).sum()+(dy.abs()*my).sum())/(3*(mx.sum()+my.sum()).clamp_min(1))
+    ratio=float(energy(p,common)/energy(t,common).clamp_min(.005))
+    return dict(iou=iou,rgb_error=error,texture_ratio=ratio)
+
 def angle_loss(pred,target):
     # Compare differences between actual calibrated targets; not arbitrary diversity.
     p=resize(pred,64);t=resize(target,64)
@@ -44,5 +71,8 @@ def view_quality(views):
     diversity=float(torch.stack([(v[i]-v[j]).abs().mean() for i,j in pairs]).mean())
     # Interior RGB edges only; the silhouette itself cannot supply the detail score.
     dx,dy=gradients(rgb);mx=mask[:,:,:,1:]&mask[:,:,:,:-1];my=mask[:,:,1:,:]&mask[:,:,:-1,:]
-    detail=float(((dx.abs()*mx).sum()+(dy.abs()*my).sum())/(3*(mx.sum()+my.sum()).clamp_min(1)))
-    return {'passed':framing and diversity>=.025 and detail>=.012,'diversity':diversity,'detail':detail,'framing':framing}
+    per_view=((dx.abs()*mx).sum((1,2,3))+(dy.abs()*my).sum((1,2,3)))/(3*(mx.sum((1,2,3))+my.sum((1,2,3))).clamp_min(1))
+    detail=float(per_view.mean())
+    detail_min=float(per_view.min())
+    return {'passed':framing and diversity>=.025 and detail>=.012 and detail_min>=.006,
+            'diversity':diversity,'detail':detail,'detail_min':detail_min,'framing':framing}
