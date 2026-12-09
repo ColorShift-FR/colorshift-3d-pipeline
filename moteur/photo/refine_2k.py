@@ -23,7 +23,7 @@ def cascade(model,x,pose,level):
     for stage in model.hr_stages[:level]:x=stage(x,pose)
     return x
 
-def patch_loss(model,base,pose,target,rng,train=True):
+def patch_loss(model,base,pose,target,rng,baseline=False):
     """One native target patch per eligible level, with matching lower-res context."""
     native=target.shape[-1]
     if native not in LEVELS:return base.new_zeros(()),0
@@ -41,7 +41,7 @@ def patch_loss(model,base,pose,target,rng,train=True):
         scale=2**level;halo=12
         y0=max(0,y-halo);x0=max(0,x-halo);y1=min(256,y+48+halo);x1=min(256,x+48+halo)
         low=base[:,:,y0:y1,x0:x1]
-        pred=cascade(model,low,pose,level)
+        pred=F.interpolate(low,scale_factor=scale,mode='bilinear',align_corners=False) if baseline else cascade(model,low,pose,level)
         oy=(y-y0)*scale;ox=(x-x0)*scale;n=48*scale
         pred=pred[:,:,oy:oy+n,ox:ox+n]
         t=target[None,:,y*(native//256):(y+48)*(native//256),x*(native//256):(x+48)*(native//256)]
