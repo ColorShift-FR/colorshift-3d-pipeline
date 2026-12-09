@@ -6,6 +6,7 @@ import numpy as np
 from PIL import Image,ImageOps
 import torch
 from cs_v4_models import pose_features
+from cs_common_vehicles import is_common
 def rgba(path,size=None):
     with Image.open(path) as im:
         im=im.convert('RGBA')
@@ -22,13 +23,24 @@ def ref_file(path):
         bg=Image.new('RGBA',im.size,(127,127,127,255));bg.alpha_composite(im)
         im=ImageOps.pad(bg.convert('RGB'),(256,256),method=Image.Resampling.LANCZOS,color=(127,127,127))
         return torch.from_numpy(np.array(im,dtype=np.float32).transpose(2,0,1).copy()/127.5-1)
+def preferred_order(items,group):
+    # Keep diversity even when the corpus already contains many rare cars.
+    ordinary=[x for x in items if is_common(group(x))]
+    others=[x for x in items if not is_common(group(x))]
+    out=[]
+    while ordinary or others:
+        source=ordinary if len(out)%5!=4 else others
+        if not source:source=ordinary or others
+        out.append(source.pop(0))
+    return out
+
 def exercises(rows,split,seed,limit=24,allow_self=False):
     by=defaultdict(list)
     for r in rows:
         if r['split']==split:by[r['group']].append(r)
     rng=random.Random(seed);groups=list(by);rng.shuffle(groups);out=[]
     groups.sort(key=lambda g:max(r.get('weak_mask_quality',{}).get('target_resolution',256) for r in by[g]),reverse=True)
-    for group in groups:
+    for group in preferred_order(groups,lambda g:g):
         pool=by[group].copy();rng.shuffle(pool)
         pool.sort(key=lambda r:r.get('weak_mask_quality',{}).get('target_resolution',256),reverse=True)
         for target in pool[:2]:
@@ -49,4 +61,4 @@ def self_exercises(rows,split,seed,limit=8):
     pool=[r for r in rows if r['split']==split]
     random.Random(seed).shuffle(pool)
     pool.sort(key=lambda r:r.get('weak_mask_quality',{}).get('target_resolution',256),reverse=True)
-    return [([r],r,False) for r in pool[:limit]]
+    return [([r],r,False) for r in preferred_order(pool,lambda r:r['group'])[:limit]]
