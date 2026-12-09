@@ -2,7 +2,8 @@ import sys,unittest,sqlite3,tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import torch
-from cs_random_references import split_for,random_candidates
+from cs_random_references import split_for,random_candidates,prioritize_carapi,resolve_carapi
+from unittest.mock import patch
 from cs_v4_weak import canonical,project,mask_loss
 class RandomPhotoTests(unittest.TestCase):
     def test_group_split_and_random_selection(self):
@@ -32,3 +33,20 @@ class RandomPhotoTests(unittest.TestCase):
         loss.backward()
         self.assertTrue(torch.isfinite(logits.grad).all())
         self.assertGreater(float(logits.grad.abs().sum()),0)
+    def test_carapi_priority_and_attempt_dedup(self):
+        rows=[dict(id='1',group_id='ford/focus/mk1'),dict(id='2',group_id='ford/focus/mk2'),dict(id='3',group_id='bmw/m3/e46')]
+        plan=prioritize_carapi(rows,set())
+        self.assertEqual([r['id'] for r in plan],['carapi:ford/focus','carapi:bmw/m3','1','2','3'])
+        self.assertEqual(prioritize_carapi(rows,{'carapi:ford/focus'})[0]['id'],'carapi:bmw/m3')
+        self.assertEqual(len(prioritize_carapi(rows,set(),limit=1)),4)
+    def test_carapi_never_invents_generation(self):
+        with tempfile.TemporaryDirectory() as d:
+            db=Path(d)/'i.sqlite'
+            with sqlite3.connect(db) as c:
+                c.execute('CREATE TABLE photos (group_id TEXT, filename TEXT)')
+                c.execute('INSERT INTO photos VALUES (?,?)',('ford/focus/mk1','Ford Focus.jpg'))
+            row=dict(id='carapi:ford/focus',group_id='ford/focus')
+            with patch('cs_random_references.carapi_photo',return_value={'filename':'File:Ford_Focus.jpg','provider':'CarAPI/Wikidata'}):
+                self.assertEqual(resolve_carapi(row,db)['group_id'],'ford/focus/mk1')
+            with patch('cs_random_references.carapi_photo',return_value={'filename':'other.jpg','provider':'CarAPI/Wikidata'}):
+                self.assertEqual(resolve_carapi(row,db)['group_id'],'ford/focus')
