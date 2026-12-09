@@ -53,7 +53,7 @@ def evaluate(model,manifest,rows,held,device):
         q.append(view_quality(all_views(model,refs,poses,resolution=128)[0]))
     return dict(calibrated_loss=sum(cal)/len(cal),heldout_loss=sum(real)/len(real) if real else None,heldout_groups=len({model_group(x[1]['group']) for x in held}),heldout_count=len(held),diversity=sum(x['diversity'] for x in q)/len(q),detail=sum(x['detail'] for x in q)/len(q),passed_fraction=sum(x['passed'] for x in q)/len(q))
 def objective(m):
-    return m['calibrated_loss']+(2*m['heldout_loss'] if m['heldout_loss'] is not None else 0)+2*(1-m['passed_fraction'])
+    return (0.25*m['calibrated_loss']+4*m['heldout_loss'] if m['heldout_loss'] is not None else m['calibrated_loss'])+2*(1-m['passed_fraction'])
 def ready(m):
     # Provisional proxy thresholds: not a claim of photorealism or identity.
     return m['heldout_groups']>=2 and m['heldout_loss'] is not None and m['heldout_loss']<=.85 and m['passed_fraction']>=.8 and m['diversity']>=.035 and m['detail']>=.015
@@ -98,22 +98,24 @@ def main():
         if best_path.is_file():
             best,_=load_photo(best_path,ds,device);previous=evaluate(best,manifest,prior['validation'],val,device);del best
         model.train();tasks=prior['train'].copy();rng.shuffle(tasks)
-        for i in range(max(len(tr),24)):
+        steps=max(len(tr),24) if not tr else max(len(tr),48)
+        for i in range(steps):
             opt.zero_grad(set_to_none=True)
-            if tr and i<len(tr):
-                loss,*_=real_loss(model,tr[i],device);kind='photo reelle cachee' if tr[i][2] else 'auto-reconstruction visible'
+            if tr:
+                ex=tr[i%len(tr)]
+                loss,*_=real_loss(model,ex,device);kind='photo reelle cachee' if ex[2] else 'auto-reconstruction visible'
             else:
                 refs,poses,cam,target=calibrated(manifest,tasks[i%len(tasks)],rng,device)
                 pred=model(refs,cam,poses)[0];loss=appearance(pred,target)+2*angle_loss(pred,target);kind='angles calibres fictifs'
             if not torch.isfinite(loss):raise ValueError('Nonfinite V5 loss')
             loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step()
-            # Interleave a calibrated pose task after every real exercise.
-            if tr and i<len(tr):
+            # Keep calibrated pose supervision, but prioritize real appearance 3:1.
+            if tr and i%3==2:
                 opt.zero_grad(set_to_none=True)
                 refs,poses,cam,target=calibrated(manifest,tasks[i%len(tasks)],rng,device)
                 pred=model(refs,cam,poses)[0];p=appearance(pred,target)+2*angle_loss(pred,target);p.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step()
-            print(f'Photo V5 | {i+1}/{max(len(tr),24)} | {kind} | perte {float(loss.detach()):.4f}',flush=True)
-            dashboard(batch=i+1,batches=max(len(tr),24),train_loss=float(loss.detach()))
+            print(f'Photo V5 | {i+1}/{steps} | {kind} | perte {float(loss.detach()):.4f}',flush=True)
+            dashboard(batch=i+1,batches=steps,train_loss=float(loss.detach()))
         dashboard(phase='VALIDATION')
         metrics=evaluate(model,manifest,prior['validation'],val,device)
         checkpoint(WEIGHTS/'working.pt',model,ds,cycle,metrics)
