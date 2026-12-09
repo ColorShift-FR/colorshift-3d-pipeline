@@ -17,7 +17,7 @@ def main():
     # Exclusive creation prevents concurrent launch. A stale lock is handled by the Windows stop script.
     try:
         with lock.open('x',encoding='utf-8') as f: json.dump({'pid':os.getpid(),'script':str(Path(__file__).resolve()),'mode':a.mode},f)
-    except FileExistsError: print('Existing worker lock. Use ARRETER.bat before restarting.');return 3
+    except FileExistsError: print('Existing worker lock. Use outils/ARRETER.bat before restarting.');return 3
     started=time.monotonic();stamp=time.strftime('%Y%m%d-%H%M%S')
     out=ROOT/'experiments'/'runs'/('local-test-'+stamp)
     summary={'schema':1,'mode':a.mode,'status':'STARTED','release':'BLOCKED'}

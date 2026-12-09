@@ -114,7 +114,7 @@ function Configure-Environment {
     $blender=Find-Blender
     $node=Find-Exe 'node.exe' @("$env:ProgramFiles\nodejs\node.exe")
     $ktx=Find-Ktx
-    if(!$blender -or !$node){throw 'Blender ou Node.js absent. Lancer INSTALLATION.bat.'}
+    if(!$blender -or !$node){throw 'Blender ou Node.js absent. Lancer outils/INSTALLATION.bat.'}
     $dirs=@((Split-Path -Parent $blender),(Split-Path -Parent $node))
     if($ktx){$dirs+=(Split-Path -Parent $ktx)}
     $env:Path=($dirs -join ';')+';'+$env:Path
@@ -124,7 +124,7 @@ function Configure-Environment {
     $env:PYTHONUNBUFFERED='1'
 }
 function Require-Idle {
-    if(Test-Path -LiteralPath $Lock){throw 'Un traitement est actif ou son verrou persiste. Lancer ARRETER.bat.'}
+    if(Test-Path -LiteralPath $Lock){throw 'Un traitement est actif ou son verrou persiste. Lancer outils/ARRETER.bat.'}
 }
 function Require-Git {
     $git=Find-Exe 'git.exe' @("$env:ProgramFiles\Git\cmd\git.exe")
@@ -226,7 +226,7 @@ try {
             Require-Idle
             $git=Require-Git;Require-Clean $git
             Invoke-Checked $git @('pull','--ff-only','origin','main')
-            Write-Host 'Code mis a jour. Relancer INSTALLATION.bat si les dependances changent.'
+            Write-Host 'Code mis a jour. Relancer outils/INSTALLATION.bat si les dependances changent.'
         }
         'report' {
             Require-Idle

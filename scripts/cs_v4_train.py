@@ -114,7 +114,7 @@ def main():
     if a.epochs<1 or a.adapt_epochs<1:raise ValueError('Positive epochs required')
     build()
     if not MANIFEST.is_file():
-        print('V4 attend des vehicules 3D reels prepares. Lancer AJOUTER_DONNEES.bat. Aucun retour au corpus synthetique.',flush=True);return 2
+        print('V4 attend des vehicules 3D reels prepares. Lancer outils/AJOUTER_DONNEES.bat. Aucun retour au corpus synthetique.',flush=True);return 2
     try:data=load_manifest(MANIFEST)
     except ValueError as e:
         print('Corpus non pret : '+str(e),flush=True);return 2
