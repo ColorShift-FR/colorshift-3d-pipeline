@@ -219,7 +219,7 @@ def json_endpoint(url,host):
         raw=response.read(2*1024**2+1)
     if len(raw)>2*1024**2:raise ValueError('Provider response too large')
     return json.loads(raw)
-def fallback_candidate(make,model,year,detector,blocked,seen):
+def carapi_photo(make,model,year=None):
     params={'make':make,'model':model,'format':'json'}
     if year:params['year']=year
     meta=json_endpoint('https://carapi.trustcar.info/getImage?'+urlencode(params),'carapi.trustcar.info')
@@ -231,8 +231,13 @@ def fallback_candidate(make,model,year,detector,blocked,seen):
     claims=entity.get('entities',{}).get(ident,{}).get('claims',{}).get('P18',[])
     filename=next((c.get('mainsnak',{}).get('datavalue',{}).get('value') for c in claims if c.get('rank')!='deprecated' and isinstance(c.get('mainsnak',{}).get('datavalue',{}).get('value'),str)),None)
     if not filename:return None
-    group='/'.join([key(make).replace(' ','-'),key(model).replace(' ','-')])
-    return cache_candidate({'filename':filename,'provider':'CarAPI/Wikidata','provider_reference':ident},group,detector,blocked,seen)
+    return {'filename':filename,'provider':'CarAPI/Wikidata','provider_reference':ident}
+
+def fallback_candidate(make,model,year,detector,blocked,seen,group=None):
+    row=carapi_photo(make,model,year)
+    if not row:return None
+    group=group or '/'.join([key(make).replace(' ','-'),key(model).replace(' ','-')])
+    return cache_candidate(row,group,detector,blocked,seen)
 def mark_confirmed(candidate,name):
     m=candidate['meta']
     m['confirmed_for']=key(name)
@@ -251,30 +256,35 @@ def collect_for(name,limit=4,group=None,confirm=confirm_candidate,allow_fallback
     from cs_cleanup_detector import VehicleDetector
     detector=VehicleDetector();blocked=old_ids();seen=[];accepted=[]
     limited=False
-    for row in records(group)[:MAX_CANDIDATES] if group else []:
+    # Prefer CarAPI for the first reference; the user's confirmation still applies.
+    if allow_fallback:
+        if group:
+            parts=group.split('/');make=parts[0].replace('-',' ');model=' '.join(x.replace('-',' ') for x in parts[1:])
+        else:
+            make=input('Marque exacte pour CarAPI : ').strip();model=input('Modele/generation exacts : ').strip()
+        if make and model:
+            try:
+                print('Source prioritaire : CarAPI/Wikidata',flush=True)
+                candidate=fallback_candidate(make,model,None,detector,blocked,seen,group=group)
+                if candidate:
+                    seen.append(candidate['meta']['quality']['dhash'])
+                    if confirm(candidate):accepted.append(mark_confirmed(candidate,name))
+            except HTTPError as e:
+                if e.code in (429,503):
+                    print('Limitation du fournisseur : collecte arretee.',flush=True);limited=True
+            except (OSError,ValueError,RuntimeError) as e:
+                print('CarAPI indisponible : '+type(e).__name__,flush=True)
+    for row in records(group)[:MAX_CANDIDATES] if group and not limited else []:
         if len(accepted)>=limit:break
         try:candidate=cache_candidate(row,group,detector,blocked,seen)
         except HTTPError as e:
-            if e.code in (429,503):print('Limitation Commons : collecte arretee.',flush=True);limited=True;break
+            if e.code in (429,503):print('Limitation Commons : collecte arretee.',flush=True);break
             continue
         except (OSError,ValueError,RuntimeError) as e:
-            print('Collecte reportee : '+type(e).__name__,flush=True);limited=True;break
+            print('Collecte reportee : '+type(e).__name__,flush=True);break
         if not candidate:continue
         seen.append(candidate['meta']['quality']['dhash'])
         if confirm(candidate):accepted.append(mark_confirmed(candidate,name))
-    if allow_fallback and not limited and len(accepted)<limit:
-        if input('Chercher une reference supplementaire via CarAPI (gratuit, un angle non garanti) ? OUI : ').strip().upper()=='OUI':
-            if group:
-                parts=group.split('/');make=parts[0].replace('-',' ');model=' '.join(x.replace('-',' ') for x in parts[1:])
-            else:
-                make=input('Marque exacte : ').strip();model=input('Modele/generation exacts : ').strip()
-            year=input('Annee (facultatif) : ').strip()
-            if make and model and (not year or re.fullmatch(r'\d{4}',year)):
-                try:
-                    candidate=fallback_candidate(make,model,year,detector,blocked,seen)
-                    if candidate and confirm(candidate):accepted.append(mark_confirmed(candidate,name))
-                except (OSError,ValueError,RuntimeError) as e:
-                    print('CarAPI indisponible ou reference rejetee : '+type(e).__name__,flush=True)
     return accepted
 
 def associate_sample(sample_id):
