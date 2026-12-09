@@ -36,7 +36,7 @@ def split_for(group):
     h=int(hashlib.sha256(model_group(group).encode('utf-8')).hexdigest()[:8],16)%10
     return 'validation' if h==8 else ('test' if h==9 else 'train')
 
-def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1,priority=None,known_groups=()):
+def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1,priority=None,known_groups=(),complete_groups=()):
     """Uniform random catalogue model groups; select one file per group per pass."""
     if limit<=0:return []
     if not 1<=per_group<=5:raise ValueError('Reference group limit')
@@ -54,6 +54,11 @@ def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1,priority=Non
         pools[split_for(g)].append([anchor]+same[:per_group-1])
     for pool in pools.values():rng.shuffle(pool)
     if priority in pools:
+        complete=set(complete_groups)
+        if complete:
+            completion=[r for r in rows if r['group_id'] in complete and split_for(r['group_id'])==priority]
+            rng.shuffle(completion)
+            if completion:return completion[:limit]
         known=set(known_groups)
         fresh=[r for group in pools[priority] if model_group(group[0]['group_id']) not in known for r in group[:1]]
         if fresh:return fresh[:limit]
@@ -183,9 +188,12 @@ def collect_round(budget=8):
     attempted=set(state['attempted'])
     usable=valid_records(state)
     known={s:{model_group(r['group']) for r in usable if r['split']==s} for s in ('train','validation','test')}
-    priority='validation' if len(known['validation'])<2 else ('train' if len(known['train'])<2 else None)
+    val_counts=Counter(r['group'] for r in usable if r['split']=='validation')
+    val_pairs={model_group(g) for g,n in val_counts.items() if n>=2}
+    complete=[g for g,n in val_counts.items() if n==1 and model_group(g) not in val_pairs]
+    priority='validation' if len(val_pairs)<2 else ('train' if len(known['train'])<2 else None)
     if priority:print(f'Collecte prioritaire : {priority} ({len(known[priority])}/2 groupes distincts)',flush=True)
-    candidates=random_candidates(DB,attempted,731+int(state['round']),per_group=3,priority=priority,known_groups=known.get(priority,()))
+    candidates=random_candidates(DB,attempted,731+int(state['round']),per_group=3,priority=priority,known_groups=val_pairs if priority=='validation' else known.get(priority,()),complete_groups=complete if priority=='validation' else ())
     if not candidates:return 'EXHAUSTED',valid_records(state)
     detector=TrainingFilter()
     blocked=blocked_ids()

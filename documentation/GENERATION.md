@@ -1,3 +1,15 @@
+# Photo V5 — procédure active
+
+Même dépôt et trois commandes Windows. Arrêter le worker avant MISE_A_JOUR.bat puis ENTRAINER.bat. Aucun nouveau dépôt, aucune dépendance 3DRealCar, aucun générateur préentraîné. Photos et index CarImages existants réutilisés ; nouveaux poids sous local/v5-weights. V4 conservée dans ses fichiers et checkpoints, mais n'est plus utilisée par défaut.
+
+- Photo : encodeur spatial par référence, attention conditionnée par caméra, injection explicite de la pose, décodeur et raffinement natif 256 × 256 RGBA. RGB véhicule, contours multi-échelles, contraste, silhouette auxiliaire et différences entre angles calibrés. Pas de LPIPS/DINO/GAN ni 512 px à ce stade. Pas de promesse de photoréalisme.
+- Références : 1 à 5 pour exercices d'entraînement ; 2 à 5 pour génération. Fond neutralisé via détourage approximatif. Cibles réelles exclues des entrées quand au moins deux photos de la même génération catalogue sont disponibles ; cela ne prouve ni même exemplaire ni pose. Avec une photo, auto-reconstruction explicitement distincte. Les anciens masques 128 px restent des cibles 128 ; nouveaux masques 256 px. Corpus procédural existant en 128 px utilisé pour angles réellement calibrés, sans prétendre qu'il est photographique.
+- Validation Photo indépendante de la 3D, checkpoint de travail à chaque cycle et meilleur candidat évalué sur les mêmes exercices exclus. Les pertes réelles comparent la meilleure vue estimée, pas une caméra mesurée. La collecte priorise les paires de validation. Anti-collapse sur diversité, détails RGB intérieurs et cadrage ; seuils provisoires, pas une mesure d'identité.
+- 3D suspendue jusqu'à au moins deux groupes de validation avec cible exclue, perte <= 0,85, au moins 80 % des exercices passant la porte Photo, diversité >= 0,035 et détail >= 0,015. Adaptation uniquement sur vues générées passant le contrôle individuel et cibles d'occupation procédurales. Vérification sur validation procédurale avant sauvegarde de la 3D. DEMARRER.bat vérifie aussi la porte Photo et la concordance du cycle des poids 3D ; sinon conserve les vingt vues et bloque le GLB. Les sorties restent non qualifiées.
+- Atelier local : références réellement utilisées, 20 sorties, cible exclue si disponible, et 3D seulement si autorisée. Les statistiques agrégées seules sont transmises à GitHub.
+
+## Documentation historique V4 (non active)
+
 > Organisation actuelle : trois commandes principales à la racine ; les scripts, tests, outils et composants IA se trouvent dans `moteur/`. Les chemins techniques `scripts/`, `photo/`, `model3d/`, `profiles/`, etc. sont relatifs à ce dossier. Les données `local/` et `source/` restent à leurs emplacements historiques. Voir [le README principal](../README.md).
 
 # ColorShift V4 — procédure active

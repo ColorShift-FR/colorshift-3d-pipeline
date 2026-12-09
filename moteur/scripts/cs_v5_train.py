@@ -138,7 +138,16 @@ def main():
                 views=all_views(model,refs.to(device),poses.to(device),resolution=128)
                 if not view_quality(views[0])['passed']:continue
                 mopt.zero_grad(set_to_none=True);l=mesh_loss(mesh(views),vox.to(device));l.backward();mopt.step();used+=1
-            if used:atomic_torch(mesh_path,dict(version=VERSION,dataset=ds,stage='mesh',origin='COLORSHIFT_RANDOM_INIT',weights=clone(mesh),photo_cycle=cycle))
+            # Measure generated-view geometry on untouched procedural validation.
+            mesh.eval();values=[]
+            with torch.no_grad():
+                for refs,poses,_,vox in DataLoader(Vehicles(manifest,data['samples'],'validation'),batch_size=1):
+                    v=all_views(model,refs.to(device),poses.to(device),resolution=128)
+                    if not view_quality(v[0])['passed']:continue
+                    p=mesh(v).sigmoid().cpu()>.5;t=vox>.5
+                    values.append(float((p&t).sum()/(p|t).sum().clamp_min(1)))
+            if used and len(values)>=4 and sum(values)/len(values)>=.60:
+                atomic_torch(mesh_path,dict(version=VERSION,dataset=ds,stage='mesh',origin='COLORSHIFT_RANDOM_INIT',weights=clone(mesh),photo_cycle=cycle,validation_iou=sum(values)/len(values)))
             else:mesh=None
         save(WEIGHTS/'report.json',dict(version=VERSION,cycle=cycle,metrics=metrics,accepted=accepted,photo_ready=ready(metrics),qualified=False))
         preview(model,mesh,val[0] if val else (next((x for x in tr if x[2]),None)),manifest,prior['validation'][0],device,'Cycle '+str(cycle)+' — '+('Photo retenue' if accepted else 'Photo non promue')+' — '+('3D en adaptation' if mesh is not None else '3D suspendue'))
