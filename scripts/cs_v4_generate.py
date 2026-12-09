@@ -10,6 +10,7 @@ from cs_v4_train import WEIGHTS,ref_tensor
 from cs_dataset import load_manifest,safe_path,digest,image_tensor
 from generate_vehicle import export_glb
 from skimage.measure import marching_cubes
+from cs_v4_quality import check_consistency
 ROOT=Path(__file__).resolve().parents[1]
 def pair():
     p=WEIGHTS/'active.json'
@@ -117,7 +118,7 @@ def main():
             refposes=torch.stack(input_poses)[None].to('cuda')
             views=all_views(model,inputs,refposes)[0].cpu()
             report['primary_reference_count']=primary_count
-            report['carimages_references']=[{k:r['meta'].get(k) for k in ('id','group','license','license_url','author','source_page','credit','attribution','sha256','catalog_url','manifest_doi')} for r in online]
+            report['carimages_references']=[{k:r['meta'].get(k) for k in ('id','group','license','license_url','author','source_page','credit','attribution','sha256','catalog_url','manifest_doi','provider','provider_reference')} for r in online]
             if online:
                 for r in online:print('Reference : '+r['meta']['author']+' | '+r['meta']['license']+' | '+r['meta']['source_page'],flush=True)
             del model,inputs;torch.cuda.empty_cache()
@@ -136,6 +137,11 @@ def main():
         with torch.inference_mode():vox=model(views[None].to('cuda')).sigmoid()[0].cpu().numpy()
         np.save(out/'occupancy-probabilities.npy',vox)
         if not vox.min()<.5<vox.max():return finish(2,'MESH_DRAFT_REJECTED')
+        consistency=check_consistency(vox,views.cpu().numpy())
+        report['mesh_view_consistency']=consistency
+        if not consistency['passed']:
+            print('Reconstruction rejetee : incoherence des silhouettes 3D / 20 vues. Images conservees.',flush=True)
+            return finish(2,'MESH_CONSISTENCY_REJECTED')
         verts,faces,_,_=marching_cubes(np.pad(vox,1),level=.5,gradient_direction='descent')
         export_glb(out/'draft.glb',(verts-1)/(vox.shape[0]-1)-.5,faces)
         subprocess.run(['node',str(ROOT/'scripts/validate.cjs'),str(out/'draft.glb')],check=True)

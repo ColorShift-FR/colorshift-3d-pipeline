@@ -20,7 +20,7 @@ def load_manifest(path):
     if data.get('schema')!=1:raise ValueError('Unsupported dataset schema')
     rows=data.get('samples')
     if not isinstance(rows,list) or not rows:raise ValueError('TRAINING_DATA_REQUIRED')
-    groups={};identities={};ids=set()
+    groups={};identities={};ids=set();external_hashes=set()
     for row in rows:
         for k in ('id','name','group','split','license_proof','occupancy'):
             if not isinstance(row.get(k),str) or not row[k].strip():raise ValueError('Missing dataset field '+k)
@@ -42,6 +42,17 @@ def load_manifest(path):
         captures=row.get('reference_images',[])
         if not isinstance(captures,list) or len(captures)>20 or len(set(captures))!=len(captures):raise ValueError('Invalid reference captures')
         for f in captures:safe_path(root,f)
+        external=row.get('external_references',[])
+        if not isinstance(external,list) or len(external)>4:raise ValueError('Invalid external reference list')
+        if external and (row['split']!='train' or row.get('identity_verified') is False):raise ValueError('External references require a named train sample')
+        for item in external:
+            from cs_reference_download import license_id,trusted_url
+            if item.get('paired_identity_confirmed') is not True or item.get('camera')!='UNKNOWN' or not item.get('author') or not trusted_url(item.get('source_page',''),'commons.wikimedia.org'):raise ValueError('Unconfirmed external reference')
+            lic=license_id(item.get('license_url',''))
+            if not lic or lic.startswith('CC-BY-SA-') or lic!=item.get('license'):raise ValueError('Invalid external reference licence')
+            h=digest(safe_path(root,item['path']))
+            if h!=item.get('sha256') or h in external_hashes:raise ValueError('Invalid or duplicate external reference hash')
+            external_hashes.add(h)
     if not all(s in groups.values() for s in ('train','validation','test')):raise ValueError('Independent train/validation/test groups required')
     return data
 

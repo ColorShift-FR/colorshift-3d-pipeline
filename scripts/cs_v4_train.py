@@ -43,7 +43,13 @@ class Vehicles(Dataset):
             picks=random.sample(captures,n) if self.training else [captures[min(len(captures)-1,int(j*len(captures)/n))] for j in range(n)]
             refs=torch.stack([ref_tensor(safe_path(self.root,p)) for p in picks])
             poses=[pose_features(None) for _ in picks]
-        if self.training and random.random()<.55:
+        if self.training and r.get('external_references') and random.random()<.65:
+            # External inputs are attached to a verified named TRAIN sample only.
+            items=r['external_references']
+            paths=[safe_path(self.root,x['path']) for x in items]
+            refs=torch.cat([refs,torch.stack([ref_tensor(p) for p in paths])],0)
+            poses += [pose_features(None,False) for _ in paths]
+        elif self.training and random.random()<.55:
             # Supplementary references in training come from the same paired
             # sample, never unrelated photographs promoted to ground truth.
             extra=random.sample(range(24),random.randint(1,4))

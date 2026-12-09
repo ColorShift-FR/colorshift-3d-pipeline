@@ -2,7 +2,7 @@
 The manifest is metadata only. File-level Commons rights are checked again.
 No API keys, no remote training assets, no fabricated camera poses.
 """
-import argparse,csv,hashlib,io,json,re,shutil,sqlite3,time,unicodedata
+import argparse,csv,hashlib,io,json,re,shutil,sqlite3,time,unicodedata,os
 from pathlib import Path
 from urllib.parse import urlparse,unquote,urlencode
 from urllib.request import Request,urlopen
@@ -156,12 +156,13 @@ def cache_candidate(row,group,detector,blocked,seen):
     if not detector.inspect([p])[0][0]:
         if raw is not None:p.unlink(missing_ok=True)
         return None
-    prior.update(meta,group=group,file=p.name,sha256=sha(p),camera='UNKNOWN',catalog_url=row.get('catalog_url',''),manifest_doi=DOI)
+    prior.update(meta,group=group,file=p.name,sha256=sha(p),camera='UNKNOWN',catalog_url=row.get('catalog_url',''),manifest_doi=DOI if row.get('catalog_url') else None,provider=row.get('provider','CarImages'),provider_reference=row.get('provider_reference'))
     save(old,prior)
     return {'path':str(p),'meta':prior}
 def choose_group(name,ask=input):
     found=groups(name)
     if not found:return None
+    if len(found)==1 and found[0][1]==key(name):return found[0][0]
     print('Groupes CarImages (marque / modele / generation) :')
     for i,(g,_,n) in enumerate(found,1):print(f'{i}. {g} — {n} candidates')
     selected=ask('Choisir la generation exacte (numero, vide = ignorer) : ').strip()
@@ -185,31 +186,130 @@ def confirm_candidate(candidate):
     tk.Button(app,text='Ignorer',command=app.destroy).pack(side='right',padx=15,pady=10)
     app.mainloop()
     return result[0]
-def collect_for(name,limit=4,group=None,confirm=confirm_candidate):
+def json_endpoint(url,host):
+    # No key or reference photo is sent; only the requested public model name.
+    p=urlparse(url)
+    if p.scheme!='https' or p.hostname!=host or p.username or p.password:raise ValueError('Untrusted endpoint')
+    time.sleep(1)
+    with urlopen(Request(url,headers={'User-Agent':UA,'Accept':'application/json'}),timeout=30) as response:
+        if urlparse(response.geturl()).hostname!=host:raise ValueError('Untrusted redirect')
+        raw=response.read(2*1024**2+1)
+    if len(raw)>2*1024**2:raise ValueError('Provider response too large')
+    return json.loads(raw)
+def fallback_candidate(make,model,year,detector,blocked,seen):
+    params={'make':make,'model':model,'format':'json'}
+    if year:params['year']=year
+    meta=json_endpoint('https://carapi.trustcar.info/getImage?'+urlencode(params),'carapi.trustcar.info')
+    ident=meta.get('reference','')
+    if meta.get('found') is not True or meta.get('source')!='wikimedia' or not re.fullmatch(r'Q[1-9][0-9]*',str(ident)):return None
+    # Resolve the current Wikidata P18 Commons filename, not a hotlink.
+    # This may differ from CarAPI's cached image. Recheck all live Commons rights.
+    entity=json_endpoint('https://www.wikidata.org/w/api.php?'+urlencode({'action':'wbgetentities','ids':ident,'props':'claims','format':'json'}),'www.wikidata.org')
+    claims=entity.get('entities',{}).get(ident,{}).get('claims',{}).get('P18',[])
+    filename=next((c.get('mainsnak',{}).get('datavalue',{}).get('value') for c in claims if c.get('rank')!='deprecated' and isinstance(c.get('mainsnak',{}).get('datavalue',{}).get('value'),str)),None)
+    if not filename:return None
+    group='/'.join([key(make).replace(' ','-'),key(model).replace(' ','-')])
+    return cache_candidate({'filename':filename,'provider':'CarAPI/Wikidata','provider_reference':ident},group,detector,blocked,seen)
+def mark_confirmed(candidate,name):
+    m=candidate['meta']
+    m['confirmed_for']=key(name)
+    m['confirmed_sha256']=m['sha256']
+    m['identity_status']='USER_CONFIRMED_REFERENCE'
+    save(HOME/'cache'/(m['id']+'.json'),m)
+    return candidate
+def collect_for(name,limit=4,group=None,confirm=confirm_candidate,allow_fallback=True):
     if not 1<=limit<=4:raise ValueError('Reference limit')
-    initialize()
-    group=group or choose_group(name)
-    if not group:return []
+    try:
+        initialize()
+        group=group or choose_group(name)
+    except (OSError,ValueError,sqlite3.Error) as e:
+        print('Index indisponible : '+type(e).__name__,flush=True)
+        group=None
     from cs_cleanup_detector import VehicleDetector
     detector=VehicleDetector();blocked=old_ids();seen=[];accepted=[]
-    for row in records(group)[:MAX_CANDIDATES]:
+    limited=False
+    for row in records(group)[:MAX_CANDIDATES] if group else []:
         if len(accepted)>=limit:break
         try:candidate=cache_candidate(row,group,detector,blocked,seen)
         except HTTPError as e:
-            if e.code in (429,503):print('Limitation Commons : collecte arretee.',flush=True);break
+            if e.code in (429,503):print('Limitation Commons : collecte arretee.',flush=True);limited=True;break
             continue
         except (OSError,ValueError,RuntimeError) as e:
-            print('Collecte reportee : '+type(e).__name__,flush=True);break
+            print('Collecte reportee : '+type(e).__name__,flush=True);limited=True;break
         if not candidate:continue
         seen.append(candidate['meta']['quality']['dhash'])
-        if confirm(candidate):accepted.append(candidate)
+        if confirm(candidate):accepted.append(mark_confirmed(candidate,name))
+    if allow_fallback and not limited and len(accepted)<limit:
+        if input('Chercher une reference supplementaire via CarAPI (gratuit, un angle non garanti) ? OUI : ').strip().upper()=='OUI':
+            if group:
+                parts=group.split('/');make=parts[0].replace('-',' ');model=' '.join(x.replace('-',' ') for x in parts[1:])
+            else:
+                make=input('Marque exacte : ').strip();model=input('Modele/generation exacts : ').strip()
+            year=input('Annee (facultatif) : ').strip()
+            if make and model and (not year or re.fullmatch(r'\d{4}',year)):
+                try:
+                    candidate=fallback_candidate(make,model,year,detector,blocked,seen)
+                    if candidate and confirm(candidate):accepted.append(mark_confirmed(candidate,name))
+                except (OSError,ValueError,RuntimeError) as e:
+                    print('CarAPI indisponible ou reference rejetee : '+type(e).__name__,flush=True)
     return accepted
 
+def associate_sample(sample_id):
+    """Attach confirmed, licensed references only to a named TRAIN sample."""
+    from cs_dataset import load_manifest,safe_path,digest
+    from cs_v3_catalog import MANIFEST
+    lock=ROOT/'local'/'worker.json'
+    lock.parent.mkdir(parents=True,exist_ok=True)
+    try:
+        with lock.open('x',encoding='utf-8') as f:json.dump({'pid':os.getpid(),'script':str(Path(__file__).resolve()),'mode':'carimages-link'},f)
+    except FileExistsError:print('Arreter ColorShift avant de modifier le corpus.');return 2
+    try:
+        data=load_manifest(MANIFEST)
+        row=next((r for r in data['samples'] if r['id']==sample_id and r['split']=='train' and r.get('identity_verified') is not False),None)
+        if row is None:print('Exemple TRAIN identifie et valide requis.');return 2
+        print('Association uniquement avec la meme generation et variante du maillage : '+row['name'])
+        if input('Confirmer cette association de donnees pour apprentissage ? OUI : ').strip().upper()!='OUI':return 2
+        already=row.get('external_references',[])
+        if len(already)>=4:print('Quatre references supplementaires deja associees.');return 0
+        items=collect_for(row['name'],4-len(already))
+        folder=(MANIFEST.parent/row['id']/'carimages').resolve()
+        if not folder.is_relative_to(MANIFEST.parent.resolve()):raise ValueError('Invalid sample folder')
+        folder.mkdir(parents=True,exist_ok=True)
+        seen={x['sha256'] for r in data['samples'] for x in r.get('external_references',[])}
+        for r in data['samples']:
+            for rel in r.get('reference_images',[]):seen.add(digest(safe_path(MANIFEST.parent,rel)))
+        linked=list(already)
+        for candidate in items:
+            meta=candidate['meta'];src=Path(candidate['path'])
+            h=digest(src)
+            if h in seen or h!=meta['confirmed_sha256'] or meta['confirmed_for']!=key(row['name']):continue
+            if len(linked)>=4:break
+            dest=folder/(meta['id']+src.suffix.lower())
+            if not dest.is_file():shutil.copyfile(src,dest)
+            if digest(dest)!=h:raise ValueError('Conflicting cached reference')
+            linked.append({'path':dest.relative_to(MANIFEST.parent).as_posix(),'sha256':h,'license':meta['license'],'license_url':meta['license_url'],'author':meta['author'],'source_page':meta['source_page'],'credit':meta.get('credit'),'attribution':meta.get('attribution'),'provider':meta.get('provider'),'paired_identity_confirmed':True,'camera':'UNKNOWN'})
+            seen.add(h)
+        row['external_references']=linked
+        save(MANIFEST,data)
+        print(f'{len(linked)} references supplementaires associees. Le prochain entrainement V4 utilisera ce corpus.')
+        return 0
+    finally:lock.unlink(missing_ok=True)
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--csv',type=Path);p.add_argument('--vehicle');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--csv',type=Path);p.add_argument('--vehicle');p.add_argument('--sample');p.add_argument('--interactive',action='store_true');a=p.parse_args()
     if a.csv:
         report=import_index(a.csv);save(HOME/'index-report.json',report);print(json.dumps(report))
     else:initialize()
+    if a.sample:return associate_sample(a.sample)
+    if a.interactive and not a.vehicle:
+        mode=input('Index pret. [1 = chercher des photos, 2 = associer a un exemple TRAIN identifie, Entree = terminer] : ').strip()
+        if mode=='1':a.vehicle=input('Marque modele generation : ').strip()
+        if mode=='2':
+            from cs_v3_catalog import MANIFEST
+            if not MANIFEST.is_file():print('Corpus reel absent.');return 2
+            rows=[r for r in json.loads(MANIFEST.read_text(encoding='utf-8-sig'))['samples'] if r['split']=='train' and r.get('identity_verified') is not False]
+            for i,r in enumerate(rows,1):print(f"{i}. {r['name']}")
+            c=input('Numero du vehicule identifie : ').strip()
+            if c.isdecimal() and 1<=int(c)<=len(rows):return associate_sample(rows[int(c)-1]['id'])
     if a.vehicle:
         refs=collect_for(a.vehicle)
         print(f'{len(refs)} references confirmees. Les images et credits restent locaux.')
