@@ -11,7 +11,7 @@ from cs_random_references import AUTO,collect_round,read_state,valid_records,mod
 from cs_synthetic import build as build_prior
 from cs_dataset import load_manifest,digest,image_tensor
 from cs_reference_download import save
-from cs_v4_models import VERSION,PhotoV4,MeshV3
+from cs_v4_models import VERSION,PhotoV4,MeshV3,MAX_REFS
 from cs_v4_train import Vehicles,score,train_stage,clone,ref_tensor
 from cs_v4_weak import weak_photo_loss,weak_mesh_loss
 from train_colorshift import atomic_torch
@@ -33,8 +33,20 @@ def diverse(rows,split,limit,seed=None):
     if rng:rng.shuffle(keys)
     return [(rng.choice(groups[k]) if rng else groups[k][0]) for k in keys[:limit]]
 
-def real_input(row,device):
-    refs=ref_tensor(Path(row['path']))[None,None].to(device)
+def reference_set(row,rows):
+    # Same catalogue generation only; individual cars/trim can differ.
+    # Anchor remains primary, other images are weak supplemental references.
+    selected=[row];seen={row.get('sha256',row['path'])}
+    for r in rows:
+        h=r.get('sha256',r['path'])
+        if r['group']==row['group'] and r['split']==row['split'] and h not in seen:
+            selected.append(r);seen.add(h)
+            if len(selected)==MAX_REFS:break
+    return selected
+
+def real_input(row,device,rows=None):
+    selected=reference_set(row,rows or [row])
+    refs=torch.stack([ref_tensor(Path(r['path'])) for r in selected])[None].to(device)
     target=image_tensor(Path(row['target'])).to(device)
     return refs,target
 
@@ -45,11 +57,11 @@ def synthetic_metrics(photo,mesh,loader,device):
     return {'photo':p,'mesh_reference':r,'mesh_generated':g}
 
 @torch.no_grad()
-def real_metrics(photo,mesh,rows,device):
+def real_metrics(photo,mesh,rows,device,library=None):
     if not rows:return None
     photo.eval();mesh.eval();p=[];m=[]
     for row in rows:
-        refs,target=real_input(row,device)
+        refs,target=real_input(row,device,library)
         p.append(float(weak_photo_loss(photo,refs,target)))
         m.append(float(weak_mesh_loss(mesh,photo,refs,target)))
     result={'photo_visible_loss':sum(p)/len(p),'mesh_silhouette_loss':sum(m)/len(m)}
@@ -64,12 +76,12 @@ def accepted(old,new,old_real,new_real):
     if any(new_real[k]>old_real[k]*1.03+.003 for k in old_real):return False
     return sum(new_real.values())<=sum(old_real.values())-.001
 
-def fit_real(photo,mesh,rows,device):
+def fit_real(photo,mesh,rows,device,library=None):
     photo_opt=torch.optim.AdamW(photo.parameters(),lr=2e-5)
     mesh_opt=torch.optim.AdamW(mesh.parameters(),lr=2e-5)
     photo.train();mesh.train()
     for i,row in enumerate(rows,1):
-        refs,target=real_input(row,device)
+        refs,target=real_input(row,device,library)
         dashboard(phase='OBSERVATION',stage='photo',batch=i,batches=len(rows))
         photo_opt.zero_grad(set_to_none=True)
         loss=weak_photo_loss(photo,refs,target)
@@ -177,17 +189,17 @@ def main():
             old_photo=clone(photo);old_mesh=clone(mesh)
             dashboard(phase='VALIDATION',stage='both',decision='PENDING')
             old=synthetic_metrics(photo,mesh,loaders['validation'],device)
-            old_real=real_metrics(photo,mesh,real_val,device)
+            old_real=real_metrics(photo,mesh,real_val,device,rows)
             # Replay calibrated procedural tasks. Real photographs do not
             # supply trusted unseen targets or occupancy labels.
             dashboard(phase='TRAINING',stage='photo')
             score(photo,loaders['train'],'photo',device,optim=torch.optim.AdamW(photo.parameters(),lr=5e-5))
             dashboard(phase='TRAINING',stage='mesh')
             score(mesh,loaders['train'],'mesh-adapt',device,photo,torch.optim.AdamW(mesh.parameters(),lr=5e-5))
-            fit_real(photo,mesh,real_train,device)
+            fit_real(photo,mesh,real_train,device,rows)
             dashboard(phase='VALIDATION',stage='both')
             new=synthetic_metrics(photo,mesh,loaders['validation'],device)
-            new_real=real_metrics(photo,mesh,real_val,device)
+            new_real=real_metrics(photo,mesh,real_val,device,rows)
             decision=accepted(old,new,old_real,new_real)
             if decision:
                 weak_cycles+=1;yes+=1
@@ -216,7 +228,7 @@ def main():
         photo.to(device);mesh.to(device)
     dashboard(phase='TEST',stage='both')
     tested=synthetic_metrics(photo,mesh,loaders['test'],device)
-    real_test=real_metrics(photo,mesh,diverse(rows,'test',6),device)
+    real_test=real_metrics(photo,mesh,diverse(rows,'test',6),device,rows)
     save(AUTO/'test-report.json',{'synthetic_test_iou':tested,'real_weak_test_loss':real_test,'qualified':False,'weak_cycles':weak_cycles})
     dashboard(force=True,status='COMPLETE',phase='FINISHED',test_scores=tested)
     return 0

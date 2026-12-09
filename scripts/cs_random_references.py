@@ -33,9 +33,10 @@ def split_for(group):
     h=int(hashlib.sha256(model_group(group).encode('utf-8')).hexdigest()[:8],16)%10
     return 'validation' if h==8 else ('test' if h==9 else 'train')
 
-def random_candidates(db,attempted,seed,limit=MAX_TRIES):
+def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1):
     """Uniform random catalogue model groups; select one file per group per pass."""
     if limit<=0:return []
+    if not 1<=per_group<=5:raise ValueError('Reference group limit')
     with sqlite3.connect(db) as con:
         con.row_factory=sqlite3.Row
         rows=[dict(r) for r in con.execute('SELECT * FROM photos') if str(r['id']) not in attempted and not BAD_TITLE.search(r['filename'])]
@@ -44,14 +45,17 @@ def random_candidates(db,attempted,seed,limit=MAX_TRIES):
     rng=random.Random(seed)
     pools={s:[] for s in ('train','validation','test')}
     for g,items in by.items():
-        pools[split_for(g)].append(rng.choice(items))
+        anchor=rng.choice(items)
+        same=[r for r in items if r['group_id']==anchor['group_id'] and r['id']!=anchor['id']]
+        rng.shuffle(same)
+        pools[split_for(g)].append([anchor]+same[:per_group-1])
     for pool in pools.values():rng.shuffle(pool)
     result=[]
     # Ensure held-out examples are collected as well as training samples.
     order=('validation','train','train','test','train','train','train','train')
     while len(result)<limit and any(pools.values()):
         for split in order:
-            if pools[split] and len(result)<limit:result.append(pools[split].pop())
+            if pools[split] and len(result)<limit:result.extend(pools[split].pop()[:limit-len(result)])
     return result
 
 def blocked_ids():
@@ -149,7 +153,7 @@ def collect_round(budget=8):
     if shutil.disk_usage(CACHE).free<MIN_FREE:return 'DISK_LOW',valid_records(state)
     if len(state['records'])>=MAX_PHOTOS:return 'CACHE_FULL',valid_records(state)
     attempted=set(state['attempted'])
-    candidates=random_candidates(DB,attempted,731+int(state['round']))
+    candidates=random_candidates(DB,attempted,731+int(state['round']),per_group=3)
     if not candidates:return 'EXHAUSTED',valid_records(state)
     detector=TrainingFilter()
     blocked=blocked_ids()

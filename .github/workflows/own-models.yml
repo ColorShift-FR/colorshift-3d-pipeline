@@ -3,6 +3,9 @@ on:
   push:
     paths:
       - 'scripts/cs_*.py'
+      - 'photo/**'
+      - 'model3d/**'
+      - 'shared/**'
       - 'scripts/local_runner.py'
       - 'neural_tests/test_reference_download.py'
       - 'scripts/train_colorshift.py'

@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 import torch
-from cs_v4_models import VERSION,VIEWS20,INDICES,PhotoV4,MeshV3,all_views,PRIMARY,pose_features
+from cs_v4_models import VERSION,VIEWS20,INDICES,PhotoV4,MeshV3,all_views,PRIMARY,pose_features,MAX_REFS
 from cs_v3_catalog import build,search,MANIFEST,normalize
 from cs_v4_train import WEIGHTS,ref_tensor
 from cs_dataset import load_manifest,safe_path,digest,image_tensor
@@ -104,7 +104,7 @@ def main():
             use_online=a.carimages or (a.interactive and (not paths or input('Ajouter des references CarImages gratuites ? OUI : ').strip().upper()=='OUI'))
             if use_online:
                 from cs_carimages import collect_for
-                try:online=collect_for(a.vehicle,4)
+                try:online=collect_for(a.vehicle,min(4,MAX_REFS-len(paths)))
                 except (OSError,ValueError,RuntimeError) as e:
                     print('CarImages indisponible : '+type(e).__name__,flush=True)
                     online=[]
@@ -128,7 +128,7 @@ def main():
             if not online_primary:
                 paths.extend(Path(r['path']) for r in online)
                 input_poses.extend(pose_features(None,False) for _ in online)
-            if len(paths)>8:raise ValueError('Too many references')
+            if len(paths)>MAX_REFS:raise ValueError('Too many references')
             if not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
             folder,ds=active;model=load_model(folder,ds,'photo','cuda')
             inputs=torch.stack([ref_tensor(p) for p in paths])[None].to('cuda')

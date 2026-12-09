@@ -1,5 +1,10 @@
 """Own reference-conditioned Photo V3 and twenty-view geometry network."""
+import sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import torch
+from shared.encoder import Encoder
+from model3d.network import MeshV3
 from torch import nn
 import torch.nn.functional as F
 from cs_models import VIEWS,camera_features,ConditionalBlock,mesh_loss
@@ -10,15 +15,6 @@ INDICES=[VIEWS.index(v) for v in VIEWS20]
 assert len(VIEWS20)==20
 def cameras(device):
     return torch.stack([camera_features(*v) for v in VIEWS20]).to(device)
-class Encoder(nn.Module):
-    def __init__(self,channels):
-        super().__init__()
-        self.net=nn.Sequential(nn.Conv2d(channels,32,5,2,2),nn.GroupNorm(8,32),nn.SiLU(),
-            nn.Conv2d(32,64,3,2,1),nn.GroupNorm(8,64),nn.SiLU(),
-            nn.Conv2d(64,96,3,2,1),nn.GroupNorm(8,96),nn.SiLU(),
-            nn.Conv2d(96,128,3,2,1),nn.GroupNorm(8,128),nn.SiLU(),
-            nn.AdaptiveAvgPool2d((4,4)),nn.Flatten(),nn.Linear(2048,256),nn.SiLU())
-    def forward(self,x):return self.net(x)
 class PhotoV3(nn.Module):
     def __init__(self):
         super().__init__()
@@ -43,19 +39,6 @@ class PhotoV3(nn.Module):
         raw=self.out(x).sigmoid()
         return (torch.cat([raw[:,:3]*raw[:,3:4],raw[:,3:4]],1)*2-1).reshape(b,n,4,SIZE,SIZE)
     def forward(self,refs,poses):return self.decode(self.encode(refs),poses)
-class MeshV3(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.encoder=Encoder(4)
-        self.fuse=nn.Sequential(nn.Linear(20*256,768),nn.SiLU(),nn.Linear(768,32*4**3),nn.SiLU())
-        self.decoder=nn.Sequential(nn.ConvTranspose3d(32,24,4,2,1),nn.GroupNorm(8,24),nn.SiLU(),
-            nn.ConvTranspose3d(24,16,4,2,1),nn.GroupNorm(8,16),nn.SiLU(),
-            nn.ConvTranspose3d(16,8,4,2,1),nn.SiLU(),nn.Conv3d(8,1,3,padding=1))
-    def forward(self,views):
-        b,n,c,h,w=views.shape
-        if n!=20 or c!=4:raise ValueError('Twenty ordered RGBA views required')
-        x=F.interpolate(views.reshape(b*n,c,h,w),size=(64,64),mode='bilinear',align_corners=False)
-        return self.decoder(self.fuse(self.encoder(x).reshape(b,-1)).reshape(b,32,4,4,4))[:,0]
 def photo_loss(pred,target):
     a=(pred[:,:,3]+1)/2;t=(target[:,:,3]+1)/2
     dice=1-(2*(a*t).sum()+1)/(a.sum()+t.sum()+1)

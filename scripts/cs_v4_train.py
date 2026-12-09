@@ -7,7 +7,7 @@ import torch
 from torch.utils.data import Dataset,DataLoader
 from cs_dataset import load_manifest,safe_path,digest,image_tensor
 from cs_models import mesh_loss
-from cs_v4_models import VERSION,SIZE,INDICES,PhotoV4,MeshV3,cameras,all_views,photo_loss,PRIMARY,pose_features
+from cs_v4_models import VERSION,SIZE,INDICES,PhotoV4,MeshV3,cameras,all_views,photo_loss,PRIMARY,pose_features,MAX_REFS
 from cs_models import VIEWS
 from cs_training_dashboard import update as dashboard
 from train_colorshift import atomic_torch
@@ -45,14 +45,14 @@ class Vehicles(Dataset):
             poses=[pose_features(None) for _ in picks]
         if self.training and r.get('external_references') and random.random()<.65:
             # External inputs are attached to a verified named TRAIN sample only.
-            items=r['external_references']
+            items=r['external_references'][:MAX_REFS-len(refs)]
             paths=[safe_path(self.root,x['path']) for x in items]
             refs=torch.cat([refs,torch.stack([ref_tensor(p) for p in paths])],0)
             poses += [pose_features(None,False) for _ in paths]
         elif self.training and random.random()<.55:
             # Supplementary references in training come from the same paired
             # sample, never unrelated photographs promoted to ground truth.
-            extra=random.sample(range(24),random.randint(1,4))
+            extra=random.sample(range(24),random.randint(1,MAX_REFS-len(refs)))
             refs=torch.cat([refs,as_reference(images[extra],True)],0)
             poses+= [pose_features(None,False) for _ in extra]
         vox=np.load(safe_path(self.root,r['occupancy']),allow_pickle=False)
@@ -86,7 +86,7 @@ def score(model,loader,stage,device,photo=None,optim=None):
             dashboard(batch=i,batches=len(loader))
     if not losses:raise ValueError('Empty split')
     return sum(losses)/len(losses),100*sum(metrics)/len(metrics)
-def train_stage(stage,model,loaders,folder,device,epochs,ds_hash,photo=None,initial=None):
+def train_stage(stage,model,loaders,folder,device,epochs,ds_hash,photo=None,initial=None,on_epoch=None):
     target=folder/(stage+'.pt');history=[];best=float('inf');weights=None;start=0
     if target.is_file():
         c=torch.load(target,map_location='cpu',weights_only=True)
@@ -105,6 +105,7 @@ def train_stage(stage,model,loaders,folder,device,epochs,ds_hash,photo=None,init
         if va<best:best=va;weights=clone(model)
         atomic_torch(target,dict(version=VERSION,dataset=ds_hash,stage=stage,origin='COLORSHIFT_RANDOM_INIT',weights=weights,best=best,history=history))
         dashboard(train_loss=tr,validation_loss=va)
+        if on_epoch is not None:on_epoch(model,e+1)
         print(f'{stage} epoch {e+1} | loss {tr:.5f} | validation {va:.5f} | IoU {metric:.2f}%',flush=True)
     model.load_state_dict(weights);model.eval()
     return model

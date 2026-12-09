@@ -8,8 +8,8 @@ class V4Tests(unittest.TestCase):
     def test_two_four_and_extra(self):
         torch.set_num_threads(2);torch.manual_seed(4)
         model=PhotoV4()
-        refs=torch.rand(1,8,3,128,128)*2-1
-        poses=torch.stack([pose_features(p) for p in PRIMARY]+[pose_features(None,False)]*4)[None]
+        refs=torch.rand(1,5,3,128,128)*2-1
+        poses=torch.stack([pose_features(p) for p in PRIMARY]+[pose_features(None,False)])[None]
         pred=model(refs[:,:4],cameras('cpu')[None,:2],poses[:,:4])
         loss=photo_loss(pred,torch.zeros_like(pred));loss.backward();self.assertTrue(torch.isfinite(loss))
         model.eval()
@@ -18,6 +18,7 @@ class V4Tests(unittest.TestCase):
             b=all_views(model,refs,poses)
             self.assertEqual(a.shape,(1,20,4,128,128));self.assertFalse(torch.allclose(a,b))
             self.assertEqual(MeshV3()(b).shape,(1,32,32,32))
+            with self.assertRaises(ValueError):model.encode(torch.rand(1,6,3,128,128))
             self.assertFalse(torch.allclose(model.encode(refs[:,:4],poses[:,:4]),model.encode(refs[:,:4],poses[:,:4].flip(1))))
     def test_rights_index(self):
         r=dict(photo_id='1',source_filename='Volkswagen Golf.jpg',source_page_url='https://commons.wikimedia.org/wiki/File:Golf.jpg',carimages_url='https://carimages.org/cars/volkswagen/golf/vii/#p-1',license_url='https://creativecommons.org/licenses/by/4.0/',share_alike='0',allows_derivatives='1',attribution_required='1',creator_name='Test author',credit_text='Credit',width='1600',height='1000')
