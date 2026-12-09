@@ -38,7 +38,7 @@ def surface(vox):
     v,f,_,_=marching_cubes(np.pad(vox,1),level=.5,gradient_direction='descent')
     return (v-1)/(vox.shape[0]-1)-.5,f
 @torch.inference_mode()
-def publish_preview(photo,mesh,refs,poses,title,status,meta=None,out=OUT,view_fn=all_views,heldout=None,photo_gate=None):
+def publish_preview(photo,mesh,refs,poses,title,status,meta=None,out=OUT,view_fn=all_views,heldout=None,photo_gate=None,hr_example=None):
     if refs.ndim!=5 or len(refs)!=1 or not 1<=refs.shape[1]<=MAX_REFS:raise ValueError('Preview reference limit')
     prevp,prevm=photo.training,mesh.training if mesh is not None else False
     photo.eval()
@@ -60,6 +60,10 @@ def publish_preview(photo,mesh,refs,poses,title,status,meta=None,out=OUT,view_fn
             ref_fig.append(figure(tensor_image(t),label))
         figs=[figure(tensor_image(t),f'{i+1:02d} · az {az}° / él {el}°') for i,(t,(az,el)) in enumerate(zip(views,VIEWS20))]
         body='<div class="status"><strong>'+esc(title)+'</strong><p>'+esc(status)+'</p><p class="muted">Dernière création : '+esc(stamp)+'</p></div><h2>1. Références utilisées ('+str(len(ref_fig))+' / 5)</h2><div class="grid refs">'+''.join(ref_fig)+'</div><h2>2. IA Photo — 20 vues réellement générées</h2><div class="grid">'+''.join(figs)+'</div><h2>3. IA 3D — reconstruction des 20 vues</h2>'
+        if hr_example is not None:
+            tmp=out/'photo-2k.tmp';tensor_image(hr_example).save(tmp,format='PNG');tmp.replace(out/'photo-2k.png')
+            body=body.replace('<h2>3. IA 3D', '<h2>Exemple Photo 2K — vue 01</h2><p><a href="photo-2k.png">Ouvrir la sortie 2048 × 2048</a> (expérimentale, raffinements appris)</p><h2>3. IA 3D')
+        else:(out/'photo-2k.png').unlink(missing_ok=True)
         if heldout is not None:body+='<h2>Photo cible exclue des entrées (exercice de comparaison)</h2><div class="grid refs">'+figure(tensor_image(heldout),'Cible réelle ou procédurale selon exercice ; pose réelle inconnue')+'</div>'
         result=surface(vox) if vox is not None else None
         if not allowed:body+='<div class="status">IA 3D non exécutée : poids indisponibles ou contrôle Photo insuffisant.</div>'
