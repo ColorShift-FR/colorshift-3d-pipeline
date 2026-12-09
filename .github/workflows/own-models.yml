@@ -20,6 +20,6 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: pip install numpy Pillow scikit-image
+      - run: pip install numpy Pillow scikit-image opencv-python-headless
       - run: python scripts/train_colorshift.py --smoke
       - run: python -m unittest discover -s neural_tests -v
