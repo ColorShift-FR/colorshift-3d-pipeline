@@ -21,8 +21,13 @@ def main():
     split=next(iter(matches)) if matches else input('Repartition du groupe [train/validation/test] : ').strip().lower()
     if split not in ('train','validation','test'):return 2
     print('Groupe dans : '+split)
-    source=ask_file('Choisir un GLB acquis legalement pour apprentissage',[('GLB','*.glb')])
+    source=ask_file('Choisir un GLB ou OBJ acquis legalement pour apprentissage',[('Modeles 3D','*.glb *.obj'),('GLB','*.glb'),('OBJ','*.obj')])
     if not source:return 2
+    source=Path(source).resolve()
+    if source.suffix.lower() not in ('.glb','.obj'):return 2
+    if source.suffix.lower()=='.obj':
+        print('OBJ : verifier dans Blender le vehicule isole, sans sol ni decor, le haut Z et la direction avant apres import OBJ standard.')
+        if input('Geometrie et axes controles, textures presentes ? OUI : ').strip().upper()!='OUI':return 2
     author=input('Auteur / titulaire des droits : ').strip();url=input('Source officielle / reference : ').strip()
     reviewer=input('Responsable de verification : ').strip()
     if not author or not url or not reviewer:return 2
@@ -32,8 +37,12 @@ def main():
     if not proof:return 2
     axis=input('Direction avant APRES import Blender (Z haut) [+X/-X/+Y/-Y] : ').strip().upper()
     if axis not in ('+X','-X','+Y','-Y'):return 2
+    if shutil.disk_usage(DATA).free<5*1024**3:raise ValueError('Insufficient disk space for training preparation')
     ident='real-'+uuid.uuid4().hex[:12];folder=DATA/ident;folder.mkdir()
-    raw=folder/'original.glb';shutil.copyfile(source,raw)
+    # OBJ keeps its original location to resolve MTL and textures. Never copy the whole scan.
+    if source.suffix.lower()=='.obj':raw=source
+    else:
+        raw=folder/'original.glb';shutil.copyfile(source,raw)
     evidence=folder/('rights'+Path(proof).suffix.lower());shutil.copyfile(proof,evidence)
     if not evidence.stat().st_size:raise ValueError('Empty rights evidence')
     print('Preparation du volume et des 24 images...',flush=True)

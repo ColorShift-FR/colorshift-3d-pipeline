@@ -1,4 +1,4 @@
-"""Blender preprocessing for reviewed, static GLB training sources.
+"""Blender preprocessing for reviewed, static GLB or OBJ training sources.
 Normalized common camera/voxel frame; coarse surface/closed-volume approximation."""
 import bpy,sys,json,math
 from pathlib import Path
@@ -8,7 +8,12 @@ import numpy as np
 args=sys.argv[sys.argv.index('--')+1:]
 source,folder,axis=Path(args[0]),Path(args[1]),args[2]
 bpy.ops.wm.read_factory_settings(use_empty=True)
-bpy.ops.import_scene.gltf(filepath=str(source.resolve()))
+if source.suffix.lower()=='.glb':
+    bpy.ops.import_scene.gltf(filepath=str(source.resolve()))
+elif source.suffix.lower()=='.obj':
+    # Standard OBJ import axes; a reviewer must confirm the resulting Z-up frame and front.
+    bpy.ops.wm.obj_import(filepath=str(source.resolve()),forward_axis='NEGATIVE_Z',up_axis='Y')
+else:raise ValueError('Unsupported source format')
 s=bpy.context.scene
 objects=[o for o in s.objects if o.type=='MESH' and not o.hide_render]
 if not objects:raise ValueError('No vehicle meshes')
