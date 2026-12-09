@@ -51,3 +51,26 @@ class PhotoV5Tests(unittest.TestCase):
         self.assertTrue(ready(m))
         for key,value in [('lpips',None),('dino',.5),('iou',.5),('texture_ratio',.1),('metrics_version',1)]:
             self.assertFalse(ready({**m,key:value}))
+    def test_two_references_for_heldout(self):
+        rows=[dict(group='a/b/v1',split='validation',sha256=str(i),path=str(i)) for i in range(2)]
+        self.assertEqual(exercises(rows,'validation',42),[])
+        rows.append(dict(group='a/b/v1',split='validation',sha256='2',path='2'))
+        self.assertTrue(exercises(rows,'validation',42))
+        for refs,target,held in exercises(rows,'validation',42):
+            self.assertTrue(held)
+            self.assertGreaterEqual(len(refs),2)
+            self.assertNotIn(target['sha256'],[r['sha256'] for r in refs])
+    def test_mask_excludes_background(self):
+        import numpy as np
+        from PIL import Image
+        from cs_vehicle_mask import prepare_mask
+        rgb=np.full((100,160,3),255,np.uint8)
+        mask=np.zeros((100,160),np.float32)
+        mask[35:65,25:135]=1
+        mask[22:35,55:105]=1
+        rgb[mask>0]=[30,60,90]
+        rgb[70:80,40:110]=[255,0,0]
+        result,quality=prepare_mask(Image.fromarray(rgb),mask,(25/160,22/100,135/160,65/100))
+        arr=np.array(result)
+        self.assertEqual(quality['mask_method'],'MASKRCNN_COCO_V1')
+        self.assertFalse(((arr[:,:,0]>200)&(arr[:,:,1]<20)&(arr[:,:,3]>128)).any())
