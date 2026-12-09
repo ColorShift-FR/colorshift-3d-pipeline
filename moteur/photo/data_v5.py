@@ -32,7 +32,7 @@ def exercises(rows,split,seed,limit=24,allow_self=False):
         for target in pool[:2]:
             # Same catalogue generation is weak identity, not same physical car.
             refs=[r for r in pool if r['sha256']!=target['sha256'] and r['path']!=target['path']][:5]
-            if refs:out.append((refs,target,True))
+            if len(refs)>=2:out.append((refs,target,True))
             elif allow_self:out.append(([target],target,False))
             if len(out)>=limit:return out
     return out
