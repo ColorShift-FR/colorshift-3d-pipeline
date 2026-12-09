@@ -214,15 +214,35 @@ def json_endpoint(url,host):
     p=urlparse(url)
     if p.scheme!='https' or p.hostname!=host or p.username or p.password:raise ValueError('Untrusted endpoint')
     time.sleep(1)
-    with urlopen(Request(url,headers={'User-Agent':UA,'Accept':'application/json'}),timeout=30) as response:
-        if urlparse(response.geturl()).hostname!=host:raise ValueError('Untrusted redirect')
-        raw=response.read(2*1024**2+1)
-    if len(raw)>2*1024**2:raise ValueError('Provider response too large')
-    return json.loads(raw)
+    try:
+        with urlopen(Request(url,headers={'User-Agent':UA,'Accept':'application/json'}),timeout=15 if host=='carapi.trustcar.info' else 30) as response:
+            if urlparse(response.geturl()).hostname!=host:raise ValueError('Untrusted redirect')
+            raw=response.read(2*1024**2+1)
+        if len(raw)>2*1024**2:raise ValueError('Provider response too large')
+        result=json.loads(raw)
+        if not isinstance(result,dict):raise ValueError('Invalid provider JSON')
+        return result
+    except (OSError,ValueError,RuntimeError) as exc:
+        # Keep the failing stage for local diagnostics without changing the
+        # exception type (notably HTTPError and its Retry-After header).
+        exc.provider_host=host
+        raise
+
+def provider_error_detail(exc):
+    host=getattr(exc,'provider_host','CarAPI/Wikidata')
+    reason=getattr(exc,'reason',exc)
+    if isinstance(exc,HTTPError):reason=f'HTTP {exc.code}: {reason}'
+    detail=' '.join(str(reason).split())[:300]
+    return f'{host} | {type(exc).__name__} | {detail}'
 def carapi_photo(make,model,year=None):
     params={'make':make,'model':model,'format':'json'}
     if year:params['year']=year
-    meta=json_endpoint('https://carapi.trustcar.info/getImage?'+urlencode(params),'carapi.trustcar.info')
+    try:
+        meta=json_endpoint('https://carapi.trustcar.info/getImage?'+urlencode(params),'carapi.trustcar.info')
+    except HTTPError as exc:
+        # The documented negative response is HTTP 404, not a network outage.
+        if exc.code==404:return None
+        raise
     ident=meta.get('reference','')
     if meta.get('found') is not True or meta.get('source')!='wikimedia' or not re.fullmatch(r'Q[1-9][0-9]*',str(ident)):return None
     # Resolve the current Wikidata P18 Commons filename, not a hotlink.
@@ -273,7 +293,7 @@ def collect_for(name,limit=4,group=None,confirm=confirm_candidate,allow_fallback
                 if e.code in (429,503):
                     print('Limitation du fournisseur : collecte arretee.',flush=True);limited=True
             except (OSError,ValueError,RuntimeError) as e:
-                print('CarAPI indisponible : '+type(e).__name__,flush=True)
+                print('CarAPI indisponible : '+provider_error_detail(e),flush=True)
     for row in records(group)[:MAX_CANDIDATES] if group and not limited else []:
         if len(accepted)>=limit:break
         try:candidate=cache_candidate(row,group,detector,blocked,seen)
