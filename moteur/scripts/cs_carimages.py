@@ -123,7 +123,7 @@ def old_ids():
     return blocked
 def live_metadata(filename,group,stats=None,training=False):
     title=filename if filename.startswith('File:') else 'File:'+filename
-    d=query(dict(titles=title,redirects=1,iilocalonly=1,prop='imageinfo',iiprop='url|size|mime|extmetadata',iiurlwidth=1024,iiextmetadatafilter='LicenseUrl|LicenseShortName|Artist|Credit|Attribution|Restrictions|Copyrighted'))
+    d=query(dict(titles=title,redirects=1,iilocalonly=1,prop='imageinfo',iiprop='url|size|mime|extmetadata',iiurlwidth=3072 if training else 1024,iiextmetadatafilter='LicenseUrl|LicenseShortName|Artist|Credit|Attribution|Restrictions|Copyrighted'))
     pages=d.get('query',{}).get('pages',[])
     if len(pages)!=1:
         if stats is not None:stats['missing_or_ambiguous_file']+=1
