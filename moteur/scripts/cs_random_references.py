@@ -18,7 +18,7 @@ CACHE=HOME/'learning-cache'
 STATE=AUTO/'collection.json'
 MAX_PHOTOS=6000
 MAX_TRIES=24
-TRAINING_FILTER_VERSION=2
+TRAINING_FILTER_VERSION=3
 # Reject clearly unsuitable subjects, not the mere mention of a show or parking.
 TRAINING_BAD_TITLE=re.compile(r'\b(interior|dashboard|wreck|crash|render|screenshot|collage|advertisement|scale model|toy car|engine bay)\b',re.I)
 
@@ -169,7 +169,7 @@ def collect_round(budget=8):
     state=read_state()
     if migrate_filter(state):
         save(STATE,state)
-        print('Filtre apprentissage V2 : anciens rejets automatiques reconsideres ; exclusions utilisateur conservees.',flush=True)
+        print('Filtre apprentissage V3 : anciens rejets automatiques reconsideres ; exclusions utilisateur conservees.',flush=True)
     if time.time()<state.get('retry_after',0):return 'RATE_LIMITED',valid_records(state)
     if shutil.disk_usage(CACHE).free<MIN_FREE:return 'DISK_LOW',valid_records(state)
     if len(state['records'])>=MAX_PHOTOS:return 'CACHE_FULL',valid_records(state)

@@ -2,8 +2,8 @@
 import argparse,hashlib,html,io,json,re,time
 from collections import Counter
 from pathlib import Path
-from urllib.parse import urlencode,urlparse
-from urllib.request import Request,urlopen
+from urllib.parse import urlencode,urlparse,urlunparse,quote,urljoin
+from urllib.request import Request,urlopen,build_opener,HTTPRedirectHandler
 from urllib.error import HTTPError,URLError
 from PIL import Image,ImageOps
 ROOT=Path(__file__).resolve().parents[1]
@@ -31,13 +31,44 @@ def save(path,data):
 def slug(s):
     return re.sub('[^a-zA-Z0-9._-]+','-',s).strip('.-') or 'model'
 def trusted_url(url,host):
-    p=urlparse(url)
-    return p.scheme=='https' and p.hostname==host and not p.username and not p.password
+    try:
+        if not isinstance(url,str) or not url or any(ord(c)<32 or c=='\\' for c in url):return False
+        p=urlparse(url)
+        return p.scheme=='https' and p.hostname==host and not p.username and not p.password and p.port in (None,443)
+    except ValueError:return False
+
+def normalized_url(value,host):
+    """Only upgrade HTTP/protocol-relative links on the exact allowed host."""
+    if not isinstance(value,str):return None
+    s=value.strip()
+    if any(ord(c)<32 or c=='\\' for c in s):return None
+    if s.startswith('//'):s='https:'+s
+    elif s.lower().startswith('http://'):s='https://'+s[7:]
+    if not trusted_url(s,host):return None
+    return s
+
+def url_kind(value):
+    """Log the origin category, not full URLs or query strings."""
+    if not isinstance(value,str) or not value.strip():return 'missing'
+    try:
+        p=urlparse(value.strip())
+        if p.hostname in ('commons.wikimedia.org','upload.wikimedia.org'):
+            return ('relative' if not p.scheme else p.scheme if p.scheme in ('http','https') else 'other_scheme')+'_'+('commons' if p.hostname=='commons.wikimedia.org' else 'upload')
+        return 'unexpected_origin'
+    except ValueError:return 'malformed'
+
+class SafeRedirect(HTTPRedirectHandler):
+    def __init__(self,hosts):self.hosts=hosts
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        dest=urljoin(req.full_url,newurl)
+        if not any(trusted_url(dest,h) for h in self.hosts):raise ValueError('Untrusted redirect')
+        return super().redirect_request(req,fp,code,msg,headers,dest)
+
 def get(url,limit,host):
     if not trusted_url(url,host):raise ValueError('Untrusted URL')
     time.sleep(1.0)
     req=Request(url,headers={'User-Agent':UA,'Accept':'application/json' if host=='commons.wikimedia.org' else 'image/*'})
-    with urlopen(req,timeout=45) as response:
+    with build_opener(SafeRedirect({host})).open(req,timeout=45) as response:
         if not trusted_url(response.geturl(),host):raise ValueError('Untrusted redirect')
         b=response.read(limit+1)
     if len(b)>limit:raise ValueError('Download too large')
@@ -52,19 +83,29 @@ def metadata(page,group,stats=None,training=False):
     value=lambda k:m.get(k,{}).get('value','')
     license_url=clean(value('LicenseUrl'));lic=license_id(license_url)
     author=clean(value('Artist'))
-    page_url=i.get('descriptionurl','');url=i.get('thumburl') or i.get('url','')
+    raw_page=i.get('descriptionurl','');raw_thumb=i.get('thumburl','');raw_original=i.get('url','')
+    page_url=normalized_url(raw_page,'commons.wikimedia.org')
+    original=normalized_url(raw_original,'upload.wikimedia.org')
+    thumb=normalized_url(raw_thumb,'upload.wikimedia.org')
+    url=thumb or original
     if not lic:return reject('license_excluded_or_missing')
     if not author:return reject('author_missing')
-    if not trusted_url(page_url,'commons.wikimedia.org') or not trusted_url(url,'upload.wikimedia.org'):return reject('untrusted_url')
+    # A missing/nonstandard description URL does not prevent identifying the
+    # Commons file: the authoritative API page id supplies a safe permalink.
+    pid=page.get('pageid')
+    if not isinstance(pid,int) or pid<1:return reject('missing_pageid')
+    if not page_url:page_url='https://commons.wikimedia.org/?curid='+str(pid)
+    if not url:
+        return reject('untrusted_download_url_thumb_'+url_kind(raw_thumb)+'_original_'+url_kind(raw_original))
     if value('Restrictions') not in (None,'',[],{}) and str(value('Restrictions')).strip():return reject('additional_restrictions')
     if i.get('mime') not in ('image/jpeg','image/png') or min(i.get('width',0),i.get('height',0))<(280 if training else 400):return reject('format_or_size')
-    if not i.get('thumburl') and i.get('size',MAX_IMAGE+1)>MAX_IMAGE:return reject('file_too_large')
+    if not thumb and i.get('size',MAX_IMAGE+1)>MAX_IMAGE:return reject('file_too_large')
     title=page.get('title','')
     # Exclude obvious detail/interior/diagram files. Metadata is only a weak identity label.
     if re.search(r'\b(interior|dashboard|steering wheel|engine bay|logo|diagram|brochure|scale model|toy car|wheel detail|cockpit|prototype|concept)\b',title,re.I):return reject('detail_or_nonproduction')
     pid=page.get('pageid')
     if not isinstance(pid,int) or pid<1:return reject('missing_pageid')
-    return {'id':'commons-'+str(pid),'name':group['make']+' '+group['model'],'group':group['category'],'split':group['split'],'author':author,'license':lic,'license_url':license_url,'source_page':page_url,'source_url':i.get('url',''),'download_url':url,'title':title,'credit':clean(value('Credit')),'attribution':clean(value('Attribution')),'identity_status':'CATEGORY_LABEL_UNVERIFIED','camera':'UNKNOWN','rights_status':'SHAREALIKE_REVIEW_REQUIRED' if lic.startswith('CC-BY-SA-') else 'LICENSE_METADATA_ONLY','metadata':m}
+    return {'id':'commons-'+str(pid),'name':group['make']+' '+group['model'],'group':group['category'],'split':group['split'],'author':author,'license':lic,'license_url':license_url,'source_page':page_url,'source_url':original or url,'download_url':url,'title':title,'credit':clean(value('Credit')),'attribution':clean(value('Attribution')),'identity_status':'CATEGORY_LABEL_UNVERIFIED','camera':'UNKNOWN','rights_status':'SHAREALIKE_REVIEW_REQUIRED' if lic.startswith('CC-BY-SA-') else 'LICENSE_METADATA_ONLY','metadata':m}
 def query(args):
     args={**args,'action':'query','format':'json','formatversion':2,'maxlag':5}
     d=json.loads(get(API+'?'+urlencode(args),12*1024*1024,'commons.wikimedia.org'))
