@@ -8,6 +8,14 @@ OTHER_CONFIDENCE=.40
 VEHICLES={'car','truck','bus','motorcycle'}
 TARGETS={'car','truck'}
 
+def same_detection(a,b):
+    # Near-identical overlapping boxes can be class aliases (car/truck).
+    # Never merge side-by-side vehicles, or a small box inside a large one.
+    x1,y1,x2,y2=a[2:6];u1,v1,u2,v2=b[2:6]
+    inter=max(0,min(x2,u2)-max(x1,u1))*max(0,min(y2,v2)-max(y1,v1))
+    union=a[-1]+b[-1]-inter
+    return union>0 and inter/union>=.70
+
 def classify(boxes,labels,scores,categories,width,height,training=False):
     """Conservative bounding-box proxy for one complete, dominant exterior vehicle."""
     if width<=0 or height<=0:return False,'invalid_dimensions',0.
@@ -25,7 +33,9 @@ def classify(boxes,labels,scores,categories,width,height,training=False):
         vehicles.append((float(score),kind,x1,y1,x2,y2,w*h))
     if not vehicles:return False,'no_vehicle',0.
     # Choose the largest detected vehicle, not a high-confidence background car.
-    main=max(vehicles,key=lambda v:v[-1])
+    qualified=[v for v in vehicles if v[1] in TARGETS and v[0]>=.50] if training else vehicles
+    if not qualified:return False,'uncertain_vehicle',max(v[0] for v in vehicles)
+    main=max(qualified,key=lambda v:v[-1])
     score,kind,x1,y1,x2,y2,area=main
     if kind not in TARGETS or score<(.50 if training else MIN_CONFIDENCE):return False,'uncertain_vehicle',score
     if training:
@@ -36,7 +46,7 @@ def classify(boxes,labels,scores,categories,width,height,training=False):
         if not .14<=area<=.80 or x2-x1<.32 or y2-y1<.24:return False,'vehicle_size',score
         if abs((x1+x2)/2-.5)>.23 or abs((y1+y2)/2-.5)>.23:return False,'off_center',score
     for v in vehicles:
-        if v is main:continue
+        if v is main or (training and same_detection(v,main)):continue
         # Reject substantial secondary vehicles, while allowing tiny distant background traffic.
         if v[-1]>=(max(.04,.40*area) if training else max(.015,.07*area)):return False,'multiple_vehicles',score
     return True,'dominant_vehicle',score

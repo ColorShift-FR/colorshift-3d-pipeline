@@ -130,6 +130,14 @@ def live_metadata(filename,group,stats=None,training=False):
         return None
     parts=group.split('/')
     return metadata(pages[0],{'make':parts[0],'model':' '.join(parts[1:]),'category':group,'split':'train'},stats,training=training)
+# Wikimedia thumbnails may be encoded differently from the original MIME type.
+# Preserve the actual encoded bytes and record their decoded format.
+def photo_extension(image,training=False):
+    formats={'JPEG':'.jpg','PNG':'.png'}
+    if training:formats.update({'WEBP':'.webp','AVIF':'.avif'})
+    if getattr(image,'n_frames',1)!=1:return None
+    return formats.get(image.format)
+
 def cache_candidate(row,group,detector,blocked,seen,cache_root=None,training=False,stats=None):
     def reject(reason):
         if stats is not None:stats[reason]+=1
@@ -155,13 +163,14 @@ def cache_candidate(row,group,detector,blocked,seen,cache_root=None,training=Fal
             with Image.open(io.BytesIO(raw)) as im:
                 ok,reason,quality=inspect_image(im,training=training)
                 fmt=im.format
+                extension=photo_extension(im,training=training)
         except (OSError,ValueError,Image.DecompressionBombError):return reject('invalid_image')
         if not ok:return reject(reason)
-        if fmt not in ('JPEG','PNG'):return reject('invalid_format')
+        if extension is None:return reject('invalid_format_'+str(fmt or 'unknown').lower())
         if any(near_duplicate(quality['dhash'],h) for h in seen):return reject('duplicate_image')
-        p=folder/(ident+('.jpg' if fmt=='JPEG' else '.png'))
+        p=folder/(ident+extension)
         tmp=p.with_suffix('.part');tmp.write_bytes(raw);tmp.replace(p)
-        prior={'file':p.name,'sha256':sha(p),'quality':quality,'group':group}
+        prior={'file':p.name,'sha256':sha(p),'quality':quality,'group':group,'decoded_format':fmt}
     if any(near_duplicate(prior['quality']['dhash'],h) for h in seen):return reject('duplicate_image')
     decision=detector.inspect([p])[0]
     if not decision[0]:
