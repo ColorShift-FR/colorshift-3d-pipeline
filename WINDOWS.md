@@ -10,12 +10,12 @@ cd colorshift-3d-pipeline
 Le depot est prive : authentification Git Credential Manager via navigateur avec le compte autorise, sans token dans le code.
 3. Double-cliquer sur INSTALLATION.bat. WinGet installe Python 3.11, Blender 4.5 LTS et Node LTS s'ils manquent ; installateur KTX officiel verifie par SHA256. Accepter les dialogues Windows legitimes. Le script cree .venv et installe PyTorch CUDA 12.8 et les dependances.
 4. Mettre a jour le pilote NVIDIA si le controle CUDA echoue : https://www.nvidia.com/download/index.aspx . Brancher le portable au secteur. Aucun CUDA Toolkit separe requis pour les roues PyTorch precompilees.
-5. Autoriser GitHub CLI dans le navigateur lors de l'installation (compte ColorShift-FR, acces Issues). Puis lancer CARIMAGES.bat, PREPARER_3DREALCAR.bat, ENTRAINER.bat et DEMARRER.bat selon GENERATION.md. TESTER.bat reste le test technique historique, distinct de la generation.
+5. Autoriser GitHub CLI dans le navigateur lors de l'installation (compte ColorShift-FR, acces Issues). Puis lancer CARIMAGES.bat si necessaire, ENTRAINER.bat et DEMARRER.bat selon GENERATION.md ; aucun besoin de PREPARER_3DREALCAR.bat en mode autonome. TESTER.bat reste le test technique historique, distinct de la generation.
 
 ## Commandes
 - CARIMAGES.bat : index des references gratuites, recherche et association facultative au corpus TRAIN identifie.
-- PREPARER_3DREALCAR.bat : preparation automatique des scans deja nettoyes.
-- ENTRAINER.bat : apprentissage V4 sur corpus reel prepare.
+- PREPARER_3DREALCAR.bat : option historique de preparation des scans deja nettoyes.
+- ENTRAINER.bat : collecte aleatoire et apprentissage V4 autonome, sans 3DRealCar.
 - INSTALLATION.bat : installation / verification
 - DEMARRER.bat : synchronise le depot puis lance la V4, avec 2 ou 4 photos ou references gratuites confirmees
 - TESTER.bat : test technique toujours

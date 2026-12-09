@@ -85,7 +85,7 @@ def cutout(path,box):
     cv2.setRNGSeed(731)
     cv2.grabCut(arr,mask,(int(x0),int(y0),int(x1-x0),int(y1-y0)),bg,fg,4,cv2.GC_INIT_WITH_RECT)
     binary=np.isin(mask,[cv2.GC_FGD,cv2.GC_PR_FGD]).astype(np.uint8)
-    n,labels,stats,_=cv2.connectedComponentsWithStats(binary,8)
+    n,labels,stats,_=cv2.connectedComponentsWithStats(binary,connectivity=8)
     if n<2:raise ValueError('Empty foreground')
     i=1+int(np.argmax(stats[1:,cv2.CC_STAT_AREA]))
     main=labels==i

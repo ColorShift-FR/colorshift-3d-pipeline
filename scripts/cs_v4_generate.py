@@ -13,12 +13,19 @@ from skimage.measure import marching_cubes
 from cs_v4_quality import check_consistency
 ROOT=Path(__file__).resolve().parents[1]
 def pair():
-    p=WEIGHTS/'active.json'
-    if not p.is_file():return None
-    d=json.loads(p.read_text(encoding='utf-8'));folder=(WEIGHTS/d['folder']).resolve()
-    if not folder.is_relative_to(WEIGHTS.resolve()) or not MANIFEST.is_file() or digest(MANIFEST)!=d['dataset']:return None
-    if not all((folder/(s+'.pt')).is_file() for s in ('photo','mesh')):return None
-    return folder,d['dataset']
+    # The autonomous pair requires only its own procedural manifest,
+    # never the prepared 3DRealCar dataset. Explicit paired mode is optional.
+    auto_root=ROOT/'local'/'v4-auto-weights'
+    prior=ROOT/'local'/'v4-auto'/'prior-60'/'dataset.json'
+    for weights,manifest in ((auto_root,prior),(WEIGHTS,MANIFEST)):
+        p=weights/'active.json'
+        if not p.is_file():continue
+        d=json.loads(p.read_text(encoding='utf-8'));folder=(weights/d['folder']).resolve()
+        if not folder.is_relative_to(weights.resolve()) or not manifest.is_file() or digest(manifest)!=d.get('dataset'):continue
+        if not all((folder/(s+'.pt')).is_file() for s in ('photo','mesh')):continue
+        if weights==auto_root and d.get('training_mode')!='AUTO_WEAK_PHOTO_SYNTHETIC_PRIOR':continue
+        return folder,d['dataset']
+    return None
 def load_model(folder,ds,stage,device):
     c=torch.load(folder/(stage+'.pt'),map_location='cpu',weights_only=True)
     if c.get('version')!=VERSION or c.get('dataset')!=ds or c.get('stage')!=stage or c.get('origin')!='COLORSHIFT_RANDOM_INIT':raise ValueError('Incompatible V4 weights')
@@ -46,10 +53,20 @@ def check_views(views):
 def main():
     p=argparse.ArgumentParser();p.add_argument('--vehicle',required=True);p.add_argument('--folder',type=Path,required=True);p.add_argument('--reference',type=Path,action='append',default=[]);p.add_argument('--interactive',action='store_true');p.add_argument('--carimages',action='store_true');p.add_argument('--render-exact',action='store_true');p.add_argument('--render-resolution',type=int,default=1024);a=p.parse_args()
     if len(a.reference) not in (0,2,4) or not 128<=a.render_resolution<=2048:raise ValueError('Invalid reference count or resolution')
-    build();refs,suggestions=search(a.vehicle);row=exact_row(a.vehicle) if a.render_exact and not a.reference else None
+    build(include_scans=False);refs,suggestions=search(a.vehicle);row=exact_row(a.vehicle) if a.render_exact and not a.reference else None
     active=pair()
     out=a.folder/'generated'/(time.strftime('%Y%m%d-%H%M%S')+'-v4');out.mkdir(parents=True,exist_ok=False)
     report=dict(version=VERSION,vehicle_requested=a.vehicle,status='STARTED',release='BLOCKED',qualified=False,identity_verified=False,dimensions_verified=False,views=[list(v) for v in VIEWS20])
+    if active is not None:
+        source_report=active[0]/'report.json'
+        if source_report.is_file():
+            training=json.loads(source_report.read_text(encoding='utf-8'))
+            report['training_mode']=training.get('training_mode','PAIRED_REAL')
+            report['weak_cycles']=training.get('weak_cycles',0)
+            if report['training_mode']=='AUTO_WEAK_PHOTO_SYNTHETIC_PRIOR':
+                print('Modele experimental : prior 3D procedural et supervision faible par photos, sans verite 3D reelle.',flush=True)
+                if not report['weak_cycles']:
+                    print('Aucun cycle photo reel accepte pour le moment.',flush=True)
     def finish(code,status):
         report['status']=status
         (out/'report.json').write_text(json.dumps(report,indent=2,ensure_ascii=False),encoding='utf-8')
@@ -70,7 +87,7 @@ def main():
             input_poses=[pose_features(p) for p in PRIMARY[:len(paths)]]
             online=[]
             if active is None:
-                print('Poids V4 non disponibles. Lancer ENTRAINER.bat apres preparation des donnees.',flush=True)
+                print('Poids V4 non disponibles. Lancer ENTRAINER.bat (collecte automatique, sans 3DRealCar).',flush=True)
                 return finish(3,'V4_TRAINING_REQUIRED')
             if a.interactive and not paths:
                 from intake_bmw import ask_file

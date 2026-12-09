@@ -42,7 +42,7 @@ def main():
         elif a.mode=='adddata':
             cmd=[sys.executable,'-u','scripts/add_training_vehicle.py']
         elif a.mode=='train':
-            cmd=[sys.executable,'-u','scripts/cs_v4_train.py']
+            cmd=[sys.executable,'-u','scripts/cs_v4_auto.py']
         elif a.mode=='generation':
             name=json.loads((folder/'request.json').read_text(encoding='utf-8'))['name']
             cmd=[sys.executable,'-u','scripts/cs_v4_generate.py','--vehicle',name,'--folder',str(folder),'--interactive']

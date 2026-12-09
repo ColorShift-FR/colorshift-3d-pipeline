@@ -7,10 +7,12 @@ Prototype expérimental avec modèles propres. La qualité et la disponibilité 
 ## Démarrage Windows
 
 1. INSTALLATION.bat (uniquement si nécessaire), puis MISE_A_JOUR.bat.
-2. CARIMAGES.bat : import de l'index gratuit.
-3. PREPARER_3DREALCAR.bat : préparation des scans conservés ; ou AJOUTER_DONNEES.bat pour un modèle 3D autorisé.
-4. ENTRAINER.bat : apprentissage réel des deux IA.
-5. DEMARRER.bat : test de génération.
+2. CARIMAGES.bat : import de l'index gratuit (facultatif si déjà importé).
+3. ENTRAINER.bat : collecte aléatoire et apprentissage autonome, sans dépendance 3DRealCar.
+4. ARRETER.bat : arrêter l'apprentissage avant le test.
+5. DEMARRER.bat : test de génération avec la paire conservée.
+
+La géométrie 3D réelle est facultative. Le mode autonome s'appuie sur des photos réelles faiblement supervisées et un prior procédural original ; les sorties restent expérimentales.
 
 Ne pas relancer le nettoyage destructif des scans déjà nettoyés. Les poids et données locales restent intacts. ARRETER.bat interrompt le worker ; DIAGNOSTIC_3DREALCAR.bat lit les erreurs locales ; [suivi agrégé](https://github.com/ColorShift-FR/colorshift-3d-pipeline/issues/6).
 

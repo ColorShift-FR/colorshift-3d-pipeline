@@ -8,7 +8,7 @@ DB=ROOT/'local'/'reference-index.sqlite'
 MANIFEST=ROOT/'source'/'training'/'dataset.json'
 def normalize(s):
     return ' '.join(re.findall(r'[^\W_]+',unicodedata.normalize('NFKC',s).casefold()))
-def build(db=DB,manifest=MANIFEST,scan_root=None,include_library=True):
+def build(db=DB,manifest=MANIFEST,scan_root=None,include_library=True,include_scans=True):
     db.parent.mkdir(parents=True,exist_ok=True)
     tmp=db.with_suffix('.tmp.sqlite');tmp.unlink(missing_ok=True)
     con=sqlite3.connect(tmp)
@@ -42,7 +42,7 @@ def build(db=DB,manifest=MANIFEST,scan_root=None,include_library=True):
                                 records.append((r['name'],normalize(r['name']),str(path),'approved_photo',r['sha256'],r['id'],r['split'],r['group']))
         con.executemany('INSERT INTO refs VALUES (?,?,?,?,?,?,?,?)',records)
         scan_root=scan_root if scan_root is not None else Path.home()/'Downloads'/'0-200'
-        if scan_root.is_dir():
+        if include_scans and scan_root.is_dir():
             data=inventory(scan_root)
             con.executemany('INSERT INTO scans VALUES (?,?,?,?,?)',[(r['scan_id'],r['candidate_mesh'],r['images'],r['paired_camera_files'],'UNREVIEWED') for r in data['scans']])
         con.commit()
