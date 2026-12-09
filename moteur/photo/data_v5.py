@@ -27,8 +27,10 @@ def exercises(rows,split,seed,limit=24,allow_self=False):
     for r in rows:
         if r['split']==split:by[r['group']].append(r)
     rng=random.Random(seed);groups=list(by);rng.shuffle(groups);out=[]
+    groups.sort(key=lambda g:max(r.get('weak_mask_quality',{}).get('target_resolution',256) for r in by[g]),reverse=True)
     for group in groups:
         pool=by[group].copy();rng.shuffle(pool)
+        pool.sort(key=lambda r:r.get('weak_mask_quality',{}).get('target_resolution',256),reverse=True)
         for target in pool[:2]:
             # Same catalogue generation is weak identity, not same physical car.
             refs=[r for r in pool if r['sha256']!=target['sha256'] and r['path']!=target['path']][:5]
@@ -46,4 +48,5 @@ def real_tensors(exercise,device):
 def self_exercises(rows,split,seed,limit=8):
     pool=[r for r in rows if r['split']==split]
     random.Random(seed).shuffle(pool)
+    pool.sort(key=lambda r:r.get('weak_mask_quality',{}).get('target_resolution',256),reverse=True)
     return [([r],r,False) for r in pool[:limit]]
