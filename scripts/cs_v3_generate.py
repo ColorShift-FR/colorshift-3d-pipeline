@@ -32,7 +32,7 @@ def exact_row(name):
     if not MANIFEST.is_file():return None
     try:data=load_manifest(MANIFEST)
     except ValueError:return None
-    rows=[r for r in data['samples'] if normalize(r['name'])==normalize(name)]
+    rows=[r for r in data['samples'] if r.get('identity_verified') is not False and normalize(r['name'])==normalize(name)]
     return rows[0] if len(rows)==1 else None
 def check_views(views):
     # Minimum structural checks only; these do NOT verify identity or photorealism.

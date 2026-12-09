@@ -18,6 +18,7 @@ def build(db=DB,manifest=MANIFEST,scan_root=None,include_library=True):
         if manifest.is_file():
             data=json.loads(manifest.read_text(encoding='utf-8-sig'))
             for r in data['samples']:
+                if r.get('identity_verified') is False:continue
                 proof=safe_path(manifest.parent,r['license_proof'])
                 if r.get('training_rights_reviewed') is not True or digest(proof)!=r.get('license_sha256'):continue
                 for source,images in [('reviewed_render',r['images']),('approved_photo',r.get('reference_images',[]))]:

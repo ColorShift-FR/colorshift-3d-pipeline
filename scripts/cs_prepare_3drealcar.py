@@ -1,5 +1,6 @@
 """Prepare accepted local 3DRealCar scans, retaining real capture inputs and reviewed 3D targets."""
-import json,os,subprocess
+import json,os,subprocess,shutil
+from collections import Counter
 from pathlib import Path
 from add_training_vehicle import DATA,prepare_vehicle
 from cs_3drealcar_cleanup import scan_folders,frames_in,verify_scope,ordinary,MAX_KEEP,MIN_AUTO_KEEP
@@ -20,7 +21,7 @@ def main():
     existing={r.get('scan_id') for r in data['samples']}
     scans=[f for f in scan_folders(root) if f.name in clean and f.name not in existing and MIN_AUTO_KEEP<=len(frames_in(f))<=MAX_KEEP]
     if not scans:print('Aucun nouveau scan nettoye admissible.');return 2
-    print(f'{len(scans)} scans prets a etre examines. Ne jamais identifier un modele a partir du seul identifiant du scan.')
+    print(f'{len(scans)} scans a preparer automatiquement, sans nom commercial.')
     author=input('Auteur / titulaire des droits du lot : ').strip()
     reviewer=input('Responsable du controle : ').strip()
     if not author or not reviewer:return 2
@@ -30,36 +31,39 @@ def main():
     proof=Path(proof)
     if not proof.is_file() or not proof.stat().st_size:return 2
     url='https://xiaobiaodu.github.io/3drealcar/download.html'
+    results=[]
+    prepared=0
     for i,folder in enumerate(scans,1):
         verify_scope(root,folder)
         frames=[p for _,p in frames_in(folder)]
         print(f'\n{i}/{len(scans)} : {folder.name} | {len(frames)} photos')
-        if os.name=='nt':os.startfile(str(folder))
-        name=input('Identite exacte (marque, modele, generation, variante) ; vide = ignorer ; STOP = terminer : ').strip()
-        if name.upper()=='STOP':break
-        if not name:continue
-        group=input('Groupe generation/famille commun aux variantes apparentees : ').strip()
-        if not group:continue
-        matches={r['split'] for r in data['samples'] if r['group'].casefold()==group.casefold() or r['name'].casefold()==name.casefold()}
-        if len(matches)>1:raise ValueError('Existing identity/group leakage')
-        if matches:split=next(iter(matches))
-        else:
-            counts={s:len({r['group'] for r in data['samples'] if r['split']==s}) for s in ('train','validation','test')}
-            if not counts['train']:split='train'
-            elif not counts['validation']:split='validation'
-            elif not counts['test']:split='test'
-            else:split=min(counts,key=lambda s:counts[s]/({'train':.8,'validation':.1,'test':.1}[s]))
+        name='3DRealCar scan '+folder.name
+        group='anonymous-scan-'+folder.name
+        counts={s:len({r['group'] for r in data['samples'] if r['split']==s}) for s in ('train','validation','test')}
+        if not counts['train']:split='train'
+        elif not counts['validation']:split='validation'
+        elif not counts['test']:split='test'
+        else:split=min(counts,key=lambda s:counts[s]/({'train':.8,'validation':.1,'test':.1}[s]))
         print('Repartition : '+split)
         meshes=[folder/n for n in ('export_refined.obj','textured_output.obj','texture_output.obj','export.obj') if (folder/n).is_file() and ordinary(folder/n)]
-        for j,m in enumerate(meshes,1):print(f'{j}: {m.name}')
-        choice=input('Numero du maillage isole et controle dans Blender ; vide = ignorer : ').strip()
-        if not choice.isdigit() or not 1<=int(choice)<=len(meshes):continue
-        source=meshes[int(choice)-1]
-        axis=input('Direction avant APRES import OBJ standard dans Blender (Z haut) [+X/-X/+Y/-Y] : ').strip().upper()
-        if axis not in ('+X','-X','+Y','-Y'):continue
-        if input('Identite, maillage sans decor, textures, axes et photos correspondantes verifies ? OUI : ').strip().upper()!='OUI':continue
-        prepare_vehicle(data,manifest,name,group,split,source,proof,author,url,reviewer,axis,frames,folder.name)
+        if shutil.disk_usage(DATA).free<5*1024**3:
+            print('Espace disque insuffisant : arret propre, exemples deja prepares conserves.',flush=True)
+            break
+        # Prefer refined textured geometry; other meshes are tried only if present.
+        if not meshes:continue
+        before=set(DATA.iterdir())
+        try:
+            # One candidate per scan; no raw mesh substitution after a failed geometry gate.
+            prepare_vehicle(data,manifest,name,group,split,meshes[0],proof,author,url,reviewer,'AUTO',frames,folder.name,anonymous=True)
+            prepared+=1
+            results.append({'scan':folder.name,'status':'PREPARED_PROVISIONAL','split':split})
+        except (ValueError,subprocess.CalledProcessError,OSError) as exc:
+            print('Scan non prepare : '+type(exc).__name__+' ; logs locaux conserves.',flush=True)
+            results.append({'scan':folder.name,'status':'SKIPPED_PREPARATION','error':type(exc).__name__})
+        from cs_3drealcar_inventory import save
+        save(OUT/'preparation-bilan.json',{'scans':results})
+        print(f'Progression : {i}/{len(scans)} ; {prepared} prepares',flush=True)
     build()
     print('Preparation terminee. Les sources 0-200 ne sont pas modifiees par cette commande.')
-    return 0
+    return 0 if prepared else 2
 if __name__=='__main__':raise SystemExit(main())

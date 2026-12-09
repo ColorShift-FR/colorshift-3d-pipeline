@@ -108,7 +108,10 @@ def main():
     if not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
     ds_hash=digest(MANIFEST);folder=WEIGHTS/ds_hash[:16];folder.mkdir(parents=True,exist_ok=True)
     if shutil.disk_usage(folder).free<2*1024**3:raise OSError('DISK_LOW')
-    rows=data['samples'];loaders={s:DataLoader(Vehicles(MANIFEST,rows,s),batch_size=1,shuffle=s=='train',num_workers=0) for s in ('train','validation','test')}
+    rows=data['samples']
+    anonymous=sum(r.get('identity_verified') is False for r in rows)
+    if anonymous:print(f'ATTENTION : {anonymous} scans anonymes, orientation provisoire ; test separe par scan, pas par modele garanti.',flush=True)
+    loaders={s:DataLoader(Vehicles(MANIFEST,rows,s),batch_size=1,shuffle=s=='train',num_workers=0) for s in ('train','validation','test')}
     dashboard(dataset='COLORSHIFT_REVIEWED_REAL',focus='both',photo_architecture='REFERENCE_128',samples=len(rows))
     torch.manual_seed(42)
     mesh=train_stage('mesh',MeshV3(),loaders,folder,'cuda',a.epochs,ds_hash)

@@ -18,7 +18,22 @@ s=bpy.context.scene
 objects=[o for o in s.objects if o.type=='MESH' and not o.hide_render]
 if not objects:raise ValueError('No vehicle meshes')
 if any(o.type=='ARMATURE' for o in s.objects) or any(o.animation_data for o in objects):raise ValueError('Animated source requires static preparation')
-rot=Matrix.Rotation({'+X':0,'+Y':-math.pi/2,'-X':math.pi,'-Y':math.pi/2}[axis],4,'Z')
+if axis=='AUTO':
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    from cs_scan_orientation import estimate
+    # OBJ Y-up import is an assumption; reject non-car-like upright proportions.
+    samples=[]
+    deps=bpy.context.evaluated_depsgraph_get()
+    for o in objects:
+        ev=o.evaluated_get(deps);m=ev.to_mesh()
+        try:
+            step=max(1,len(m.vertices)//50000)
+            samples.extend(tuple(ev.matrix_world@v.co) for i,v in enumerate(m.vertices) if i%step==0)
+        finally:ev.to_mesh_clear()
+    angle,dims=estimate(samples)
+    rot=Matrix.Rotation(angle,4,'Z')
+else:
+    rot=Matrix.Rotation({'+X':0,'+Y':-math.pi/2,'-X':math.pi,'-Y':math.pi/2}[axis],4,'Z')
 world={o.name:o.matrix_world.copy() for o in objects}
 for o in objects:o.parent=None;o.matrix_world=rot@world[o.name]
 bpy.context.view_layer.update()
@@ -64,6 +79,6 @@ np.save(folder/'occupancy.npy',vox,allow_pickle=False)
 views=[(az,el) for el in [0,20,45] for az in range(0,360,60)]
 views += [(90,0),(270,0),(45,20),(135,20),(225,20),(315,20),(0,90)];views.remove((60,45))
 (folder/'fixed-cameras.json').write_text(json.dumps({'views':views,'center':[0,0,0],'radius':2,'ortho_scale':1.12}),encoding='utf-8')
-(folder/'geometry-audit.json').write_text(json.dumps({'normalized_span':.82,'occupancy_resolution':32,'triangles':len(faces),'annotation':'approximate surface plus balanced parity fill; not exact solid ground truth','front_axis_input':axis},indent=2),encoding='utf-8')
+(folder/'geometry-audit.json').write_text(json.dumps({'normalized_span':.82,'occupancy_resolution':32,'triangles':len(faces),'annotation':'approximate surface plus balanced parity fill; not exact solid ground truth','front_axis_input':axis,'heading_verified':axis!='AUTO','orientation_method':'provisional_pca' if axis=='AUTO' else 'reviewed_axis'},indent=2),encoding='utf-8')
 bpy.ops.file.pack_all()
 bpy.ops.wm.save_as_mainfile(filepath=str(folder/'normalized.blend'))
