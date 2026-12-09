@@ -2,7 +2,7 @@ import sys,unittest,sqlite3,tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import torch
-from cs_random_references import split_for,random_candidates,prioritize_carapi,resolve_carapi
+from cs_random_references import split_for,random_candidates,prioritize_carapi,resolve_carapi,carapi_available,pause_carapi,resume_carapi
 from unittest.mock import patch
 from cs_v4_weak import canonical,project,mask_loss
 class RandomPhotoTests(unittest.TestCase):
@@ -50,3 +50,27 @@ class RandomPhotoTests(unittest.TestCase):
                 self.assertEqual(resolve_carapi(row,db)['group_id'],'ford/focus/mk1')
             with patch('cs_random_references.carapi_photo',return_value={'filename':'other.jpg','provider':'CarAPI/Wikidata'}):
                 self.assertEqual(resolve_carapi(row,db)['group_id'],'ford/focus')
+    def test_carapi_network_backoff(self):
+        state={}
+        self.assertTrue(carapi_available(state,100))
+        self.assertEqual(pause_carapi(state,100),900)
+        self.assertFalse(carapi_available(state,999))
+        self.assertTrue(carapi_available(state,1000))
+        self.assertEqual(pause_carapi(state,1000),1800)
+        self.assertEqual(pause_carapi(state,2800),3600)
+        self.assertEqual(pause_carapi(state,6400),3600)
+        resume_carapi(state)
+        self.assertTrue(carapi_available(state,6401))
+        self.assertEqual(pause_carapi(state,6500),900)
+    def test_carapi_404_is_not_network_failure(self):
+        from urllib.error import HTTPError,URLError
+        from cs_carimages import carapi_photo,provider_error_detail
+        err=HTTPError('https://carapi.trustcar.info/getImage',404,'Not Found',{},None)
+        with patch('cs_carimages.json_endpoint',side_effect=err):
+            self.assertIsNone(carapi_photo('Ford','Focus'))
+        err=URLError('certificate verify failed')
+        err.provider_host='carapi.trustcar.info'
+        self.assertIn('certificate verify failed',provider_error_detail(err))
+        self.assertIn('carapi.trustcar.info',provider_error_detail(err))
+        with patch('cs_carimages.json_endpoint',side_effect=err):
+            with self.assertRaises(URLError):carapi_photo('Ford','Focus')
