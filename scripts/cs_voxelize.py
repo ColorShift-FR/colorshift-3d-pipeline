@@ -20,8 +20,8 @@ if not objects:raise ValueError('No vehicle meshes')
 if any(o.type=='ARMATURE' for o in s.objects) or any(o.animation_data for o in objects):raise ValueError('Animated source requires static preparation')
 if axis=='AUTO':
     sys.path.insert(0,str(Path(__file__).resolve().parent))
-    from cs_scan_orientation import estimate
-    # OBJ Y-up import is an assumption; reject non-car-like upright proportions.
+    from cs_scan_orientation import estimate_frame
+    # The source axis convention is not assumed to be the final upright frame.
     samples=[]
     deps=bpy.context.evaluated_depsgraph_get()
     for o in objects:
@@ -30,15 +30,27 @@ if axis=='AUTO':
             step=max(1,len(m.vertices)//50000)
             samples.extend(tuple(ev.matrix_world@v.co) for i,v in enumerate(m.vertices) if i%step==0)
         finally:ev.to_mesh_clear()
-    angle,dims=estimate(samples)
-    rot=Matrix.Rotation(angle,4,'Z')
+    rotation,orientation_audit=estimate_frame(samples)
+    rot=Matrix(rotation.tolist()).to_4x4()
+    print('CS_ORIENTATION: '+json.dumps(orientation_audit),flush=True)
 else:
+    orientation_audit={'method':'reviewed_axis'}
     rot=Matrix.Rotation({'+X':0,'+Y':-math.pi/2,'-X':math.pi,'-Y':math.pi/2}[axis],4,'Z')
 world={o.name:o.matrix_world.copy() for o in objects}
 for o in objects:o.parent=None;o.matrix_world=rot@world[o.name]
 bpy.context.view_layer.update()
-points=[o.matrix_world@Vector(v) for o in objects for v in o.bound_box]
-lo=Vector([min(p[i] for p in points) for i in range(3)]);hi=Vector([max(p[i] for p in points) for i in range(3)])
+# Bounding-box corners of rotated meshes overestimate actual geometry.
+# Calculate actual evaluated vertex extrema with bounded memory.
+lo=Vector((float('inf'),)*3);hi=Vector((float('-inf'),)*3)
+deps=bpy.context.evaluated_depsgraph_get()
+for o in objects:
+    ev=o.evaluated_get(deps);m=ev.to_mesh()
+    try:
+        for v in m.vertices:
+            p=ev.matrix_world@v.co
+            for i in range(3):
+                lo[i]=min(lo[i],p[i]);hi[i]=max(hi[i],p[i])
+    finally:ev.to_mesh_clear()
 span=max(hi-lo)
 if not math.isfinite(span) or span<=0:raise ValueError('Invalid geometry extent')
 # Same normalized grid and camera frame as procedural corpus.
@@ -79,6 +91,6 @@ np.save(folder/'occupancy.npy',vox,allow_pickle=False)
 views=[(az,el) for el in [0,20,45] for az in range(0,360,60)]
 views += [(90,0),(270,0),(45,20),(135,20),(225,20),(315,20),(0,90)];views.remove((60,45))
 (folder/'fixed-cameras.json').write_text(json.dumps({'views':views,'center':[0,0,0],'radius':2,'ortho_scale':1.12}),encoding='utf-8')
-(folder/'geometry-audit.json').write_text(json.dumps({'normalized_span':.82,'occupancy_resolution':32,'triangles':len(faces),'annotation':'approximate surface plus balanced parity fill; not exact solid ground truth','front_axis_input':axis,'heading_verified':axis!='AUTO','orientation_method':'provisional_pca' if axis=='AUTO' else 'reviewed_axis'},indent=2),encoding='utf-8')
+(folder/'geometry-audit.json').write_text(json.dumps({'normalized_span':.82,'occupancy_resolution':32,'triangles':len(faces),'annotation':'approximate surface plus balanced parity fill; not exact solid ground truth','front_axis_input':axis,'heading_verified':axis!='AUTO','orientation_method':'multi_axis_pca' if axis=='AUTO' else 'reviewed_axis','orientation_audit':orientation_audit},indent=2),encoding='utf-8')
 bpy.ops.file.pack_all()
 bpy.ops.wm.save_as_mainfile(filepath=str(folder/'normalized.blend'))

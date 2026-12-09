@@ -41,3 +41,5 @@ Les aperçus V1 montrent du bruit malgré une perte de débruitage plus basse. L
 
 ## Diagnostic de préparation V3
 DIAGNOSTIC_3DREALCAR.bat lit uniquement les journaux locaux existants (volume.log/render.log), affiche les signatures fréquentes et la fin du dernier journal. Aucun fichier source modifié, aucun journal envoyé. La préparation affiche maintenant l'étape et la cause Blender, et s'arrête sur une erreur technique ou trois rejets géométriques consécutifs ; les exemples réussis sont conservés. Une erreur de Blender n'autorise jamais un nouvel effacement dans 0-200.
+
+Correction orientation 3DRealCar : recherche des six axes verticaux signés possibles, PCA dans le plan horizontal de chaque candidat, contrôle des proportions et des sommets aberrants, préférence souple pour les proportions et la section du toit ; cadrage calculé à partir des sommets évalués. Les scores des candidats restent dans les journaux locaux. Ni l'avant ni le haut ne sont certifiés. Les sources et les seuils de silhouette/occupation restent protégés.

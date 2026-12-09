@@ -7,6 +7,7 @@ DATA=ROOT/'source'/'training'
 GEOMETRY_REJECTIONS=(
     'Insufficient finite mesh vertices',
     'No reliable horizontal longitudinal axis',
+    'No plausible 3D vehicle orientation',
     'Invalid longitudinal span',
     'Degenerate mesh',
     'Bounding proportions inconsistent with an isolated upright passenger vehicle',
