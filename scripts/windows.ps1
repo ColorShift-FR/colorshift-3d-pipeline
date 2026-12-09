@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][ValidateSet('install','start','test','stop','update','report','diagnostic','import','qualify','importvehicle','train','adddata')][string]$Action)
+param([Parameter(Mandatory=$true)][ValidateSet('install','start','test','stop','update','report','diagnostic','import','qualify','importvehicle','train','adddata','downloadrefs','registerrefs')][string]$Action)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $Root
@@ -182,7 +182,7 @@ try {
             Flush-Incidents
             Write-Host 'Installation terminee. Lancer DEMARRER.bat.'
         }
-        {$_ -in @('start','test','train','adddata')} {
+        {$_ -in @('start','test','train','adddata','downloadrefs','registerrefs')} {
             Require-Idle
             if(!(Test-Path -LiteralPath $Py) -or !(Test-Path -LiteralPath $DependencyStamp) -or (Get-Content -LiteralPath $DependencyStamp -Raw) -ne (Dependency-Hash)){
                 Write-Host 'Installation initiale ou dependances modifiees.'
@@ -194,6 +194,8 @@ try {
             if($Action -eq 'test'){$mode='test'}
             if($Action -eq 'train'){$mode='train'}
             if($Action -eq 'adddata'){$mode='adddata'}
+            if($Action -eq 'downloadrefs'){$mode='downloadrefs'}
+            if($Action -eq 'registerrefs'){$mode='registerrefs'}
             if($mode -eq 'test'){Write-Host 'Test technique : berline generique, PAS une BMW authentique.'}
             & $Py -u (Join-Path $Root 'scripts\local_runner.py') $mode
             $workerExit=$LASTEXITCODE

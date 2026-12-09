@@ -36,3 +36,6 @@ ENTRAINER.bat prépare désormais automatiquement un corpus procédural original
 AJOUTER_DONNEES.bat construit les exemples réels à partir de GLB autorisés, rend 24 vues et calcule une annotation volumétrique approximative. Voir GENERATION.md. Pour le premier essai, ENTRAINER.bat sans corpus réel crée automatiquement le corpus fictif.
 
 ENTRAINER.bat : apprentissage autonome avec points, alternance Photo/3D, conservation conditionnelle des poids et reprise locale. Voir GENERATION.md. Arrêt sur plateau par défaut, pas de relance à chaque cycle.
+
+## Références réelles
+[REFERENCES.md](REFERENCES.md) : TELECHARGER_REFERENCES.bat, ACTIVER_REFERENCES.bat, lecture progressive par ENTRAINER.bat dans une branche Photo à angle inconnu et checkpoints isolés. Les données 3D calibrées nécessitent une préparation distincte.

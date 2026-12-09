@@ -1,0 +1,98 @@
+[
+  {
+    "make": "BMW",
+    "model": "M3 G80",
+    "category": "BMW M3 (G80)",
+    "split": "train"
+  },
+  {
+    "make": "Peugeot",
+    "model": "206",
+    "category": "Peugeot 206",
+    "split": "train"
+  },
+  {
+    "make": "Renault",
+    "model": "Clio IV",
+    "category": "Renault Clio IV",
+    "split": "train"
+  },
+  {
+    "make": "Volkswagen",
+    "model": "Golf VII",
+    "category": "Volkswagen Golf VII",
+    "split": "train"
+  },
+  {
+    "make": "Audi",
+    "model": "RS6 Avant C8",
+    "category": "Audi RS6 Avant C8",
+    "split": "train"
+  },
+  {
+    "make": "Mercedes-Benz",
+    "model": "Classe C W205",
+    "category": "Mercedes-Benz W205",
+    "split": "train"
+  },
+  {
+    "make": "Ford",
+    "model": "Mustang VI",
+    "category": "Ford Mustang VI",
+    "split": "train"
+  },
+  {
+    "make": "Porsche",
+    "model": "911 GT3 992.1",
+    "category": "Porsche 911 GT3 4.0 (992.1)",
+    "split": "train"
+  },
+  {
+    "make": "Toyota",
+    "model": "Yaris XP210 Europe",
+    "category": "Toyota Yaris (XP210, Europe)",
+    "split": "train"
+  },
+  {
+    "make": "Dacia",
+    "model": "Duster II",
+    "category": "Dacia Duster II",
+    "split": "train"
+  },
+  {
+    "make": "Tesla",
+    "model": "Model 3 2017-2023",
+    "category": "Tesla Model 3 (2017–2023)",
+    "split": "train"
+  },
+  {
+    "make": "Land Rover",
+    "model": "Defender 110 L663",
+    "category": "Land Rover Defender 110 (L663)",
+    "split": "train"
+  },
+  {
+    "make": "Honda",
+    "model": "Civic X",
+    "category": "Honda Civic (2015)",
+    "split": "validation"
+  },
+  {
+    "make": "Fiat",
+    "model": "500 2007-2015",
+    "category": "Fiat 500 (2007–2015)",
+    "split": "validation"
+  },
+  {
+    "make": "Hyundai",
+    "model": "Ioniq 5",
+    "category": "Hyundai Ioniq 5",
+    "split": "test"
+  },
+  {
+    "make": "Bugatti",
+    "model": "Veyron",
+    "category": "Bugatti Veyron",
+    "split": "test"
+  }
+]

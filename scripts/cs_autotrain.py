@@ -11,6 +11,7 @@ from cs_synthetic import build,geometry,render,FAMILIES
 from cs_rewards import evaluate,accept
 from train_colorshift import model_for,epoch,atomic_torch
 from incidents import record,classify,flush
+from cs_real_observation import observe_once
 ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local/cs-weights'
 SCORER=1
@@ -74,8 +75,8 @@ def main():
     print('POINTS INITIAUX /100 : '+json.dumps(baseline),flush=True)
     save(state_path,dict(scorer=SCORER,cycle=cycle,active=current.name,scores=baseline,status='RUNNING',dataset_origin=data.get('origin','REVIEWED_CUSTOM')))
     del models,meta;gc.collect();torch.cuda.empty_cache()
-    done=0
-    while (not a.cycles or done<a.cycles) and (not a.patience or stale<a.patience):
+    done=0;pending_refs=False
+    while (not a.cycles or done<a.cycles) and (not a.patience or stale<a.patience or pending_refs):
         cycle+=1;done+=1
         stage='photo' if cycle%2 else 'mesh'
         lr=[2e-4,1e-4,5e-5][(stale//2)%3]
@@ -116,6 +117,11 @@ def main():
             writer.writerow(record_row)
         save(state_path,dict(scorer=SCORER,cycle=cycle,active=current.name,scores=baseline,status='RUNNING',consecutive_rejections=stale,dataset_origin=data.get('origin','REVIEWED_CUSTOM')))
         del models,meta,candidate;gc.collect();torch.cuda.empty_cache()
+        try:
+            pending_refs=observe_once(current,device=device,batch=a.batch)=='MORE_PHOTOS'
+        except Exception as e:
+            pending_refs=False;print('Observation references bloquee : '+type(e).__name__,flush=True);record('photo',classify(e));flush()
+        gc.collect();torch.cuda.empty_cache()
     status='PLATEAU' if a.patience and stale>=a.patience else 'CYCLES_COMPLETE'
     # Test split is not used to select checkpoints. Report only on normal loop completion.
     models,meta=load_pair(current,ds_hash,device)
