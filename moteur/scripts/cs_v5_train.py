@@ -10,7 +10,8 @@ from cs_v4_train import clone,Vehicles,score
 from cs_models import VIEWS
 from model3d.network import MeshV3
 from photo.network_v5 import PhotoV5,all_views,VERSION
-from photo.losses_v5 import appearance,angle_loss,view_quality,target_quality
+from photo.losses_v5 import appearance,angle_loss,view_quality,target_quality,pose_accuracy
+from photo.refine_2k import patch_loss
 from photo.perceptual_v5 import load_perceptual
 from photo.data_v5 import rgba,reference,exercises,real_tensors,self_exercises
 from train_colorshift import atomic_torch
@@ -19,48 +20,71 @@ from cs_training_dashboard import update as dashboard
 from cs_training_preview import init_preview,publish_preview
 from torch.utils.data import DataLoader
 ROOT=Path(__file__).resolve().parents[1]
-WEIGHTS=ROOT/'local'/'v5-weights'
-MODE='PHOTO_FIRST_WEAK_V5'
-METRICS_VERSION=3
+WEIGHTS=ROOT/'local'/'v6-2k-weights'
+LEGACY=ROOT/'local'/'v5-weights'
+MODE='PHOTO_FIRST_POSE_2K_V6'
+METRICS_VERSION=4
 def calibrated(manifest,row,rng,device):
-    targets=rng.sample(range(20),2)
+    first=rng.randrange(20)
+    az,el=VIEWS20[first]
+    candidates=[j for j,(a,e) in enumerate(VIEWS20) if min((a-az)%360,(az-a)%360)>=90 or abs(e-el)>=40]
+    targets=[first,rng.choice(candidates)]
     ref_indices=rng.sample([j for j in range(20) if j not in targets],rng.choice([2,4]))
     refs=torch.stack([reference(rgba(safe_path(manifest.parent,row['images'][VIEWS.index(VIEWS20[j])]),256)) for j in ref_indices])[None].to(device)
     poses=torch.stack([pose_features(VIEWS20[j]) for j in ref_indices])[None].to(device)
     target=torch.stack([rgba(safe_path(manifest.parent,row['images'][VIEWS.index(VIEWS20[j])])) for j in targets]).to(device)
     return refs,poses,cameras(device)[targets][None],target
-def real_loss(model,ex,device,perceptual=None):
+def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
     refs,poses,target,held=real_tensors(ex,device)
+    low_target=F.interpolate(target[None],size=(min(256,target.shape[-1]),)*2,mode='area')[0].to(device)
     with torch.no_grad():
         guesses=F.interpolate(all_views(model,refs,poses,resolution=256)[0],size=(128,128),mode='bilinear',align_corners=False)
-        j=min(range(20),key=lambda i:float(appearance(guesses[i:i+1],target[None],align=True)))
+        j=min(range(20),key=lambda i:float(appearance(guesses[i:i+1],low_target[None],align=True)))
     pred=model(refs,cameras(device)[None,j:j+1],poses)[0]
     # Compare at native 256 when available; the canonical crop at native
     # scale is already stored by the collector. No fabricated high-res targets.
     from shared.weak import canonical
     size=min(256,target.shape[-1])
-    p=canonical(pred[0],size)[None];t=canonical(target,size)[None]
+    p=canonical(pred[0],size)[None];t=canonical(low_target,size)[None]
     loss=appearance(p,t)
     metrics=target_quality(p,t)
     if perceptual is not None:
         lp,sim=perceptual(p,t)
         loss=loss+.25*lp+.2*(1-sim)
         metrics.update(lpips=float(lp.detach()),dino=float(sim.detach()))
+    metrics['hr_level']=0
+    if target.shape[-1]>=512 and rng is not None:
+        native=canonical(target,target.shape[-1])
+        base=canonical(pred[0],256)[None]
+        pose=cameras(device)[j:j+1]
+        seed=rng.randrange(2**30)
+        hr,level=patch_loss(model,base,pose,native,random.Random(seed))
+        metrics['hr_level']=level
+        if level:
+            if validation and level==3:
+                baseline,_=patch_loss(model,base,pose,native,random.Random(seed),baseline=True)
+                metrics['hr_loss']=float(hr);metrics['hr_baseline']=float(baseline)
+            elif not validation:loss=loss+hr
     return loss,refs,poses,target,metrics
 @torch.no_grad()
 def evaluate(model,manifest,rows,held,device,perceptual=None):
-    model.eval();rng=random.Random(519);cal=[];q=[];real=[];photo=[]
+    model.eval();rng=random.Random(519);cal=[];q=[];real=[];photo=[];pose_scores=[]
     for row in rows:
         refs,poses,cam,target=calibrated(manifest,row,rng,device)
         pred=model(refs,cam,poses)[0]
         cal.append(float(appearance(pred,target)+angle_loss(pred,target)))
+        a=pose_accuracy(pred,target)
+        if a is not None:pose_scores.append(float(a))
     for ex in held:
-        loss,refs,poses,target,m=real_loss(model,ex,device,perceptual)
+        loss,refs,poses,target,m=real_loss(model,ex,device,perceptual,rng,validation=True)
         real.append(float(loss));photo.append(m)
         q.append(view_quality(all_views(model,refs,poses,resolution=256)[0]))
     def mean(rows,key,default=None):
         return sum(x[key] for x in rows)/len(rows) if rows and all(key in x for x in rows) else default
+    hr=[m for m in photo if 'hr_loss' in m]
     return dict(metrics_version=METRICS_VERSION,calibrated_loss=sum(cal)/len(cal),
+                pose_accuracy=sum(pose_scores)/max(1,len(pose_scores)),pose_count=len(pose_scores),
+                hr_2k_steps=int(model.hr_steps[2]),hr_val_count=len(hr),hr_loss=mean(hr,'hr_loss'),hr_baseline=mean(hr,'hr_baseline'),
                 heldout_loss=sum(real)/len(real) if real else None,
                 heldout_groups=len({model_group(x[1]['group']) for x in held}),
                 heldout_count=len(held),diversity=mean(q,'diversity',0.),detail=mean(q,'detail',0.),
@@ -68,12 +92,15 @@ def evaluate(model,manifest,rows,held,device,perceptual=None):
                 rgb_error=mean(photo,'rgb_error'),texture_ratio=mean(photo,'texture_ratio'),
                 lpips=mean(photo,'lpips'),dino=mean(photo,'dino'))
 def objective(m):
-    return (0.25*m['calibrated_loss']+4*m['heldout_loss'] if m['heldout_loss'] is not None else m['calibrated_loss'])+2*(1-m['passed_fraction'])
+    return (2*m['calibrated_loss']+2*m['heldout_loss'] if m['heldout_loss'] is not None else 2*m['calibrated_loss'])+2*(1-m['passed_fraction'])+2*(1-m['pose_accuracy'])+(m['hr_loss'] or 0.)
 def ready(m):
     # Provisional proxy thresholds: not a claim of photorealism or identity.
     return (m.get('metrics_version')==METRICS_VERSION and m['heldout_groups']>=2
             and m['heldout_loss'] is not None and m['heldout_loss']<=.85
-            and m['passed_fraction']>=.8 and m['diversity']>=.035 and m['detail']>=.015
+            and m['passed_fraction']>=.8 and m['diversity']>=.05 and m['detail']>=.015
+            and m.get('pose_count',0)>=4 and m.get('pose_accuracy',0)>=.8
+            and m.get('hr_2k_steps',0)>=20 and m.get('hr_val_count',0)>=2
+            and m.get('hr_loss') is not None and m.get('hr_baseline') is not None and m['hr_loss']<m['hr_baseline']
             and m.get('iou') is not None and m['iou']>=.70
             and m.get('rgb_error') is not None and m['rgb_error']<=.18
             and m.get('texture_ratio') is not None and .5<=m['texture_ratio']<=2.
@@ -87,6 +114,12 @@ def load_photo(path,ds,device):
         c=torch.load(path,map_location='cpu',weights_only=True)
         if c.get('version')!=VERSION or c.get('dataset')!=ds or c.get('origin')!='COLORSHIFT_RANDOM_INIT':raise ValueError('Incompatible V5 checkpoint')
         model.load_state_dict(c['weights']);return model.to(device),int(c['cycle'])
+    if path.name=='working.pt' and (LEGACY/'working.pt').is_file():
+        old=torch.load(LEGACY/'working.pt',map_location='cpu',weights_only=True)
+        if old.get('version')==5 and old.get('dataset')==ds and old.get('origin')=='COLORSHIFT_RANDOM_INIT':
+            missing,unexpected=model.load_state_dict(old['weights'],strict=False)
+            if unexpected or any(not k.startswith(('view_embed.','view_cond.','view_seed.','hr_stages.','hr_steps')) for k in missing):raise ValueError('Unsafe V5 migration')
+            print('Poids V5 transferes ; nouveaux etages et validation 2K a apprendre.',flush=True)
     return model.to(device),0
 def preview(model,mesh,ex,manifest,row,device,status):
     try:
@@ -115,35 +148,34 @@ def main():
         tr=exercises(rows,'train',731+cycle,20,True)+self_exercises(rows,'train',901+cycle,8)
         rng.shuffle(tr)
         val=exercises(rows,'validation',519,12,False)
-        dashboard(dataset='COLORSHIFT_WEAK_REAL',photo_architecture='SPATIAL_REFERENCE_256',focus='photo',stage='photo',cycle=cycle,phase='TRAINING',weak_photos=len(rows),weak_validation=sum(r['split']=='validation' for r in rows),weak_test=sum(r['split']=='test' for r in rows),weak_models=len({r['group'] for r in rows}),collection_status=status)
+        dashboard(dataset='COLORSHIFT_WEAK_REAL',photo_architecture='POSE_PROGRESSIVE_2048',focus='photo',stage='photo',cycle=cycle,phase='TRAINING',weak_photos=len(rows),weak_validation=sum(r['split']=='validation' for r in rows),weak_test=sum(r['split']=='test' for r in rows),weak_models=len({r['group'] for r in rows}),collection_status=status)
         # Compare on the same held-out exercises each cycle, independently of mesh.
         best_path=WEIGHTS/'photo.pt'
         previous=None
         if best_path.is_file():
             best,_=load_photo(best_path,ds,device);previous=evaluate(best,manifest,prior['validation'],val,device,perceptual);del best
         model.train();tasks=prior['train'].copy();rng.shuffle(tasks)
-        steps=max(len(tr),24) if not tr else max(len(tr),48)
+        steps=48 if not tr else max(48,3*len(tr))
+        # Prefer actual high-resolution targets in the real-photo exercises.
+        tr.sort(key=lambda e:e[1].get('weak_mask_quality',{}).get('target_resolution',256),reverse=True)
         for i in range(steps):
             opt.zero_grad(set_to_none=True)
-            if tr:
-                ex=tr[i%len(tr)]
-                loss,*_=real_loss(model,ex,device,perceptual);kind='photo reelle cachee' if ex[2] else 'auto-reconstruction visible'
+            hr_level=0
+            if tr and i%3==0:
+                ex=tr[(i//3)%len(tr)]
+                loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng);hr_level=m['hr_level'];kind='photo reelle cachee' if ex[2] else 'auto-reconstruction visible'
             else:
                 refs,poses,cam,target=calibrated(manifest,tasks[i%len(tasks)],rng,device)
-                pred=model(refs,cam,poses)[0];loss=appearance(pred,target)+2*angle_loss(pred,target);kind='angles calibres fictifs'
+                pred=model(refs,cam,poses)[0];loss=appearance(pred,target)+4*angle_loss(pred,target);kind='angles calibres + anti-collapse'
             if not torch.isfinite(loss):raise ValueError('Nonfinite V5 loss')
             loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step()
-            # Keep calibrated pose supervision, but prioritize real appearance 3:1.
-            if tr and i%3==2:
-                opt.zero_grad(set_to_none=True)
-                refs,poses,cam,target=calibrated(manifest,tasks[i%len(tasks)],rng,device)
-                pred=model(refs,cam,poses)[0];p=appearance(pred,target)+2*angle_loss(pred,target);p.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step()
-            print(f'Photo V5 | {i+1}/{steps} | {kind} | perte {float(loss.detach()):.4f}',flush=True)
+            if hr_level:model.hr_steps[:hr_level]+=1
+            print(f'Photo V6 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {float(loss.detach()):.4f}',flush=True)
             dashboard(batch=i+1,batches=steps,train_loss=float(loss.detach()))
         dashboard(phase='VALIDATION')
         metrics=evaluate(model,manifest,prior['validation'],val,device,perceptual)
         checkpoint(WEIGHTS/'working.pt',model,ds,cycle,metrics)
-        accepted=previous is None or objective(metrics)<objective(previous)
+        accepted=previous is None or (ready(metrics) and not ready(previous)) or (ready(metrics)==ready(previous) and objective(metrics)<objective(previous))
         if accepted:checkpoint(best_path,model,ds,cycle,metrics)
         elif best_path.is_file():
             best,old_cycle=load_photo(best_path,ds,device)
@@ -198,7 +230,7 @@ def main():
         save(WEIGHTS/'report.json',dict(version=VERSION,cycle=cycle,metrics=metrics,accepted=accepted,photo_ready=ready(retained_metrics),candidate_photo_ready=ready(metrics),qualified=False))
         preview(model,mesh,val[0] if val else next((x for x in tr if x[2]),tr[0] if tr else None),manifest,prior['validation'][0],device,'Cycle '+str(cycle)+' — '+(('Photo validee experimentalement' if ready(metrics) else 'Meilleur candidat, Photo NON VALIDEE') if accepted else 'Candidat non retenu')+' — '+('3D en adaptation' if mesh is not None else '3D suspendue'))
         dashboard(force=True,phase='CYCLE_DONE',stage='photo',decision='ACCEPTED' if accepted else 'REJECTED',validation_loss=objective(metrics),photo_heldout=metrics['heldout_loss'],photo_diversity=metrics['diversity'],photo_detail=metrics['detail'],photo_heldout_groups=metrics['heldout_groups'],photo_gate='PASSED' if ready(retained_metrics) else 'BLOCKED')
-        print('Validation Photo V5 : '+str(metrics)+' | 3D '+('autorisee' if ready(retained_metrics) else 'bloquee'),flush=True)
+        print('Validation Photo V6 2K : '+str(metrics)+' | 3D '+('autorisee' if ready(retained_metrics) else 'bloquee'),flush=True)
         del mesh
         if a.cycles and run>=a.cycles:break
         time.sleep(max(a.pause,600) if status in ('RATE_LIMITED','OFFLINE','COLLECTION_ERROR','EXHAUSTED','CACHE_FULL') else a.pause)
