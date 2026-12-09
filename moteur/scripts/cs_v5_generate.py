@@ -143,16 +143,18 @@ def main():
             inputs=inputs.to('cuda')
             folder,ds=active;model=load_model(folder,ds,'photo','cuda')
             refposes=torch.stack(input_poses)[None].to('cuda')
-            bases=[]
+            bases=[];actual=[]
             trained_2k=int(model.hr_steps[2])>0
             report['hr_training_steps']=model.hr_steps.cpu().tolist()
             if trained_2k:
                 for i,high,base in iter_2k(model,inputs,refposes):
                     save_view(out/f'{i:02d}.png',high)
                     bases.append(base)
+                    actual.append(torch.nn.functional.interpolate(high[None],size=(256,256),mode='area')[0])
                     del high
                     print(f'Photo 2K : {i+1}/20',flush=True)
                 views=torch.stack(bases)
+                report['photo_2k_quality']=view_quality(torch.stack(actual))
             else:
                 views=all_views(model,inputs,refposes)[0].cpu()
                 for i,t in enumerate(views):save_view(out/f'{i:02d}.png',t)
@@ -165,7 +167,7 @@ def main():
             report['photo_source']='COLORSHIFT_OWN_REFERENCE_CONDITIONED';report['reference_count']=len(paths)
         with Image.open(out/'00.png') as im:report['native_resolution']=list(im.size)
         report['photo_quality']=view_quality(views)
-        report['structural_gate_passed']=check_views(views) and (bool(row) or report['photo_quality']['passed'])
+        report['structural_gate_passed']=check_views(views) and (bool(row) or (report['photo_quality']['passed'] and report.get('photo_2k_quality',{}).get('passed',False)))
         if not report['structural_gate_passed']:
             print('20 vues conservees pour diagnostic ; reconstruction bloquee (controle structurel).',flush=True)
             return finish(2,'PHOTO_DRAFT_REJECTED')
