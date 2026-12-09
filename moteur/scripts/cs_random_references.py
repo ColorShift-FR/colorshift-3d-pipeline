@@ -18,6 +18,9 @@ CACHE=HOME/'learning-cache'
 STATE=AUTO/'collection.json'
 MAX_PHOTOS=6000
 MAX_TRIES=24
+TRAINING_FILTER_VERSION=2
+# Reject clearly unsuitable subjects, not the mere mention of a show or parking.
+TRAINING_BAD_TITLE=re.compile(r'\b(interior|dashboard|wreck|crash|render|screenshot|collage|advertisement|scale model|toy car|engine bay)\b',re.I)
 
 def read_state(path=STATE):
     if not path.is_file():return {'schema':1,'round':0,'attempted':[],'records':[],'rejected':0,'retry_after':0}
@@ -39,7 +42,7 @@ def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1):
     if not 1<=per_group<=5:raise ValueError('Reference group limit')
     with sqlite3.connect(db) as con:
         con.row_factory=sqlite3.Row
-        rows=[dict(r) for r in con.execute('SELECT * FROM photos') if str(r['id']) not in attempted and not BAD_TITLE.search(r['filename'])]
+        rows=[dict(r) for r in con.execute('SELECT * FROM photos') if str(r['id']) not in attempted and not TRAINING_BAD_TITLE.search(r['filename'])]
     by=defaultdict(list)
     for r in rows:by[model_group(r['group_id'])].append(r)
     rng=random.Random(seed)
@@ -83,21 +86,25 @@ def cutout(path,box):
     h,w=arr.shape[:2]
     x0,y0,x1,y1=np.rint(np.array(box)*[w,h,w,h]).astype(int)
     x0=max(1,x0);y0=max(1,y0);x1=min(w-1,x1);y1=min(h-1,y1)
-    if x1-x0<32 or y1-y0<24:raise ValueError('Weak crop')
+    if x1-x0<24 or y1-y0<16:raise ValueError('Weak crop')
     mask=np.zeros((h,w),np.uint8)
     bg=np.zeros((1,65),np.float64);fg=np.zeros((1,65),np.float64)
     cv2.setRNGSeed(731)
+    # A small margin permits the full silhouette even when detector boxes are tight.
+    dx=max(2,int((x1-x0)*.05));dy=max(2,int((y1-y0)*.06))
+    x0=max(1,x0-dx);y0=max(1,y0-dy);x1=min(w-1,x1+dx);y1=min(h-1,y1+dy)
     cv2.grabCut(arr,mask,(int(x0),int(y0),int(x1-x0),int(y1-y0)),bg,fg,4,cv2.GC_INIT_WITH_RECT)
     binary=np.isin(mask,[cv2.GC_FGD,cv2.GC_PR_FGD]).astype(np.uint8)
     n,labels,stats,_=cv2.connectedComponentsWithStats(binary,connectivity=8)
     if n<2:raise ValueError('Empty foreground')
     i=1+int(np.argmax(stats[1:,cv2.CC_STAT_AREA]))
     main=labels==i
-    if main.sum()/max(1,binary.sum())<.90:raise ValueError('Fragmented foreground')
+    fraction=float(main.sum()/max(1,binary.sum()))
+    if fraction<.65:raise ValueError('Fragmented foreground')
     x,y,bw,bh,area=[int(v) for v in stats[i]]
     cover=area/max(1,(x1-x0)*(y1-y0))
-    if not .25<=cover<=.98 or bw<.68*(x1-x0) or bh<.65*(y1-y0):raise ValueError('Unreliable foreground mask')
-    if min(x,y,w-x-bw,h-y-bh)<2:raise ValueError('Clipped foreground')
+    if not .12<=cover<=.995 or bw<.48*(x1-x0) or bh<.40*(y1-y0):raise ValueError('Unreliable foreground mask')
+    if min(x,y,w-x-bw,h-y-bh)<1:raise ValueError('Clipped foreground')
     rgba=np.concatenate([arr,(main*255).astype(np.uint8)[:,:,None]],axis=2)
     im=Image.fromarray(rgba,'RGBA').crop((x,y,x+bw,y+bh))
     im.thumbnail((96,96),Image.Resampling.LANCZOS)
@@ -113,7 +120,7 @@ class TrainingFilter:
         self.detector=VehicleDetector();self.results={}
     def inspect(self,paths):
         result=[]
-        for path,r in zip(paths,self.detector.inspect_details(paths)):
+        for path,r in zip(paths,self.detector.inspect_details(paths,training=True)):
             ok,reason,confidence=r['decision']
             if ok and r['person_detected']:ok=False;reason='person_detected'
             if ok and r['box'] is not None:
@@ -145,10 +152,24 @@ def valid_records(state,cache=CACHE):
         except (OSError,ValueError,KeyError,TypeError):continue
     return result
 
+def migrate_filter(state):
+    if state.get('training_filter_version')==TRAINING_FILTER_VERSION:return False
+    # Reconsider automatic rejects once. Preserve all accepted records, and
+    # recheck user exclusions before any download. Never erase source data.
+    previous=set(state.get('attempted',[]))
+    retained={str(r.get('catalog_photo_id')) for r in state['records'] if r.get('catalog_photo_id')}
+    state['previous_filter_attempts']=len(previous)
+    state['attempted']=sorted(retained)
+    state['training_filter_version']=TRAINING_FILTER_VERSION
+    return True
+
 def collect_round(budget=8):
     initialize()
     AUTO.mkdir(parents=True,exist_ok=True);CACHE.mkdir(parents=True,exist_ok=True)
     state=read_state()
+    if migrate_filter(state):
+        save(STATE,state)
+        print('Filtre apprentissage V2 : anciens rejets automatiques reconsideres ; exclusions utilisateur conservees.',flush=True)
     if time.time()<state.get('retry_after',0):return 'RATE_LIMITED',valid_records(state)
     if shutil.disk_usage(CACHE).free<MIN_FREE:return 'DISK_LOW',valid_records(state)
     if len(state['records'])>=MAX_PHOTOS:return 'CACHE_FULL',valid_records(state)
@@ -160,33 +181,39 @@ def collect_round(budget=8):
     hashes={r['sha256'] for r in state['records']}
     seen=[r.get('quality',{}).get('dhash') for r in state['records']]
     seen=[h for h in seen if isinstance(h,str)]
-    saved=0;status='COLLECTING'
+    saved=0;status='COLLECTING';stats=Counter()
     state['round']+=1
     for row in candidates:
         if saved>=budget or len(state['records'])>=MAX_PHOTOS:break
         print('Recherche aleatoire : '+row['group_id'],flush=True)
         try:
-            candidate=cache_candidate(row,row['group_id'],detector,blocked,seen,cache_root=CACHE)
+            before=stats.copy()
+            candidate=cache_candidate(row,row['group_id'],detector,blocked,seen,cache_root=CACHE,training=True,stats=stats)
             attempted.add(str(row['id']))
             if not candidate:
                 state['rejected']+=1
+                reasons=list((stats-before).elements())
+                print('  Rejet : '+(', '.join(reasons) or 'unknown_filter'),flush=True)
             else:
                 r=candidate['meta'];p=Path(candidate['path'])
                 h=r['sha256']
                 if h in hashes:
-                    state['rejected']+=1
+                    state['rejected']+=1;stats['duplicate_hash']+=1
                 else:
                     target,quality=detector.results.pop(str(p))
                     path=CACHE/(r['id']+'-weak.png')
                     temp=path.with_suffix('.tmp');target.save(temp,format='PNG');temp.replace(path)
                     record={**r,'weak_mask':path.name,'weak_mask_sha256':sha(path),'weak_mask_quality':quality,'split':split_for(r['group']),'identity_status':'CATALOG_LABEL_UNVERIFIED','camera':'UNKNOWN','training_annotation':'APPROXIMATE_GRABCUT_SINGLE_VIEW','rights_status':'LICENSE_METADATA_ONLY'}
                     state['records'].append(record);hashes.add(h);seen.append(r['quality']['dhash']);saved+=1
+                    print('  Photo retenue pour apprentissage (masque approximatif).',flush=True)
         except HTTPError as exc:
             if exc.code in (429,503):
                 try:delay=max(1800,int(exc.headers.get('Retry-After','1800')))
                 except (ValueError,TypeError):delay=1800
                 state['retry_after']=time.time()+delay;status='RATE_LIMITED'
                 break
+            stats['http_'+str(exc.code)]+=1
+            print('  HTTP '+str(exc.code),flush=True)
             if exc.code==404:attempted.add(str(row['id']))
         except (URLError,TimeoutError,OSError) as exc:
             print('Collecte reportee : '+type(exc).__name__,flush=True)
@@ -202,5 +229,7 @@ def collect_round(budget=8):
     import torch
     if torch.cuda.is_available():torch.cuda.empty_cache()
     rows=valid_records(state)
+    save(AUTO/'collection-diagnostic.json',{'filter_version':TRAINING_FILTER_VERSION,'round':state['round'],'accepted':saved,'status':status,'reasons':dict(stats)})
+    print('Motifs de rejet : '+json.dumps(dict(stats),ensure_ascii=False),flush=True)
     print(f'CARIMAGES | +{saved} photos | {len(rows)} utilisables | {len(attempted)} candidates examinees',flush=True)
     return status,rows

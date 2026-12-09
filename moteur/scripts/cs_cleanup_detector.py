@@ -8,7 +8,7 @@ OTHER_CONFIDENCE=.40
 VEHICLES={'car','truck','bus','motorcycle'}
 TARGETS={'car','truck'}
 
-def classify(boxes,labels,scores,categories,width,height):
+def classify(boxes,labels,scores,categories,width,height,training=False):
     """Conservative bounding-box proxy for one complete, dominant exterior vehicle."""
     if width<=0 or height<=0:return False,'invalid_dimensions',0.
     vehicles=[]
@@ -17,7 +17,7 @@ def classify(boxes,labels,scores,categories,width,height):
             raise ValueError('Nonfinite detector output')
         if not 0<=int(label)<len(categories):raise ValueError('Invalid detector label')
         kind=categories[int(label)]
-        if kind not in VEHICLES or score<OTHER_CONFIDENCE:continue
+        if kind not in VEHICLES or score<(.30 if training else OTHER_CONFIDENCE):continue
         x1,y1,x2,y2=[float(x) for x in box]
         x1,x2=x1/width,x2/width;y1,y2=y1/height,y2/height
         w,h=x2-x1,y2-y1
@@ -27,14 +27,18 @@ def classify(boxes,labels,scores,categories,width,height):
     # Choose the largest detected vehicle, not a high-confidence background car.
     main=max(vehicles,key=lambda v:v[-1])
     score,kind,x1,y1,x2,y2,area=main
-    if kind not in TARGETS or score<MIN_CONFIDENCE:return False,'uncertain_vehicle',score
-    if min(x1,y1,1-x2,1-y2)<.025:return False,'possible_crop',score
-    if not .14<=area<=.80 or x2-x1<.32 or y2-y1<.24:return False,'vehicle_size',score
-    if abs((x1+x2)/2-.5)>.23 or abs((y1+y2)/2-.5)>.23:return False,'off_center',score
+    if kind not in TARGETS or score<(.50 if training else MIN_CONFIDENCE):return False,'uncertain_vehicle',score
+    if training:
+        if min(x1,y1,1-x2,1-y2)<.005:return False,'possible_crop',score
+        if not .055<=area<=.95 or x2-x1<.20 or y2-y1<.12:return False,'vehicle_size',score
+    else:
+        if min(x1,y1,1-x2,1-y2)<.025:return False,'possible_crop',score
+        if not .14<=area<=.80 or x2-x1<.32 or y2-y1<.24:return False,'vehicle_size',score
+        if abs((x1+x2)/2-.5)>.23 or abs((y1+y2)/2-.5)>.23:return False,'off_center',score
     for v in vehicles:
         if v is main:continue
         # Reject substantial secondary vehicles, while allowing tiny distant background traffic.
-        if v[-1]>=max(.015,.07*area):return False,'multiple_vehicles',score
+        if v[-1]>=(max(.04,.40*area) if training else max(.015,.07*area)):return False,'multiple_vehicles',score
     return True,'dominant_vehicle',score
 
 class VehicleDetector:
@@ -50,7 +54,7 @@ class VehicleDetector:
         self.model=fasterrcnn_mobilenet_v3_large_fpn(weights=weights,weights_backbone=None,min_size=640,max_size=960).eval().to(self.device)
     def inspect(self,paths):
         return [r['decision'] for r in self.inspect_details(paths)]
-    def inspect_details(self,paths):
+    def inspect_details(self,paths,training=False):
         tensors=[];sizes=[]
         for path in paths:
             with Image.open(path) as im:
@@ -64,8 +68,8 @@ class VehicleDetector:
         details=[]
         for r,(w,h) in zip(result,sizes):
             boxes=r['boxes'].cpu().tolist();labels=r['labels'].cpu().tolist();scores=r['scores'].cpu().tolist()
-            decision=classify(boxes,labels,scores,self.categories,w,h)
-            possible=[b for b,l,s in zip(boxes,labels,scores) if self.categories[l] in TARGETS and s>=MIN_CONFIDENCE]
+            decision=classify(boxes,labels,scores,self.categories,w,h,training=training)
+            possible=[b for b,l,s in zip(boxes,labels,scores) if self.categories[l] in TARGETS and s>=(.50 if training else MIN_CONFIDENCE)]
             main=max(possible,key=lambda b:(b[2]-b[0])*(b[3]-b[1])) if possible else None
             box=[main[0]/w,main[1]/h,main[2]/w,main[3]/h] if main is not None and decision[0] else None
             person=any(self.categories[l]=='person' and s>=.5 for l,s in zip(labels,scores))

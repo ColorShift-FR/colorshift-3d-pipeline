@@ -121,42 +121,53 @@ def old_ids():
         ex=root/'excluded.txt'
         if ex.is_file():blocked.update(ex.read_text(encoding='utf-8-sig').splitlines())
     return blocked
-def live_metadata(filename,group):
+def live_metadata(filename,group,stats=None,training=False):
     title=filename if filename.startswith('File:') else 'File:'+filename
     d=query(dict(titles=title,redirects=1,prop='imageinfo',iiprop='url|size|mime|extmetadata',iiurlwidth=1024,iiextmetadatafilter='LicenseUrl|LicenseShortName|Artist|Credit|Attribution|Restrictions|Copyrighted'))
     pages=d.get('query',{}).get('pages',[])
-    if len(pages)!=1:return None
+    if len(pages)!=1:
+        if stats is not None:stats['missing_or_ambiguous_file']+=1
+        return None
     parts=group.split('/')
-    return metadata(pages[0],{'make':parts[0],'model':' '.join(parts[1:]),'category':group,'split':'train'})
-def cache_candidate(row,group,detector,blocked,seen,cache_root=None):
-    meta=live_metadata(row['filename'],group)
-    if not meta or meta['id'] in blocked or meta['license'].startswith('CC-BY-SA-'):return None
-    if row.get('license') and meta['license']!=row['license']:return None
+    return metadata(pages[0],{'make':parts[0],'model':' '.join(parts[1:]),'category':group,'split':'train'},stats,training=training)
+def cache_candidate(row,group,detector,blocked,seen,cache_root=None,training=False,stats=None):
+    def reject(reason):
+        if stats is not None:stats[reason]+=1
+        return None
+    meta=live_metadata(row['filename'],group,stats,training=training)
+    if not meta:return None
+    if meta['id'] in blocked:return reject('previously_excluded')
+    if meta['license'].startswith('CC-BY-SA-'):return reject('sharealike_excluded')
+    if row.get('license') and meta['license']!=row['license']:return reject('license_changed')
     ident=meta['id']
     folder=cache_root if cache_root is not None else HOME/'cache';folder.mkdir(parents=True,exist_ok=True)
     old=folder/(ident+'.json')
     if old.is_file():
         prior=json.loads(old.read_text(encoding='utf-8'))
         p=(folder/prior['file']).resolve()
-        if not p.is_relative_to(folder.resolve()) or not p.is_file() or sha(p)!=prior['sha256']:return None
-        if prior.get('group')!=group or prior.get('license')!=meta['license']:return None
+        if not p.is_relative_to(folder.resolve()) or not p.is_file() or sha(p)!=prior['sha256']:return reject('cached_file_missing_or_changed')
+        if prior.get('group')!=group or prior.get('license')!=meta['license']:return reject('cache_identity_or_license_changed')
         raw=None
     else:
         if shutil.disk_usage(folder).free<MIN_FREE:raise OSError('Insufficient disk space')
         raw=get(meta['download_url'],MAX_IMAGE,'upload.wikimedia.org')
-        with Image.open(io.BytesIO(raw)) as im:
-            ok,reason,quality=inspect_image(im)
-            fmt=im.format
-        if not ok or fmt not in ('JPEG','PNG'):return None
-        if any(near_duplicate(quality['dhash'],h) for h in seen):return None
+        try:
+            with Image.open(io.BytesIO(raw)) as im:
+                ok,reason,quality=inspect_image(im,training=training)
+                fmt=im.format
+        except (OSError,ValueError,Image.DecompressionBombError):return reject('invalid_image')
+        if not ok:return reject(reason)
+        if fmt not in ('JPEG','PNG'):return reject('invalid_format')
+        if any(near_duplicate(quality['dhash'],h) for h in seen):return reject('duplicate_image')
         p=folder/(ident+('.jpg' if fmt=='JPEG' else '.png'))
         tmp=p.with_suffix('.part');tmp.write_bytes(raw);tmp.replace(p)
         prior={'file':p.name,'sha256':sha(p),'quality':quality,'group':group}
-    if any(near_duplicate(prior['quality']['dhash'],h) for h in seen):return None
-    if not detector.inspect([p])[0][0]:
+    if any(near_duplicate(prior['quality']['dhash'],h) for h in seen):return reject('duplicate_image')
+    decision=detector.inspect([p])[0]
+    if not decision[0]:
         if raw is not None:p.unlink(missing_ok=True)
-        return None
-    prior.update(meta,group=group,file=p.name,sha256=sha(p),camera='UNKNOWN',catalog_url=row.get('catalog_url',''),manifest_doi=DOI if row.get('catalog_url') else None,provider=row.get('provider','CarImages'),provider_reference=row.get('provider_reference'))
+        return reject(decision[1])
+    prior.update(meta,group=group,file=p.name,sha256=sha(p),camera='UNKNOWN',catalog_url=row.get('catalog_url',''),manifest_doi=DOI if row.get('catalog_url') else None,provider=row.get('provider','CarImages'),provider_reference=row.get('provider_reference'),catalog_photo_id=str(row.get('id','')))
     save(old,prior)
     return {'path':str(p),'meta':prior}
 def choose_group(name,ask=input):

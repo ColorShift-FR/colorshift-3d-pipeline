@@ -42,7 +42,7 @@ def get(url,limit,host):
         b=response.read(limit+1)
     if len(b)>limit:raise ValueError('Download too large')
     return b
-def metadata(page,group,stats=None):
+def metadata(page,group,stats=None,training=False):
     def reject(reason):
         if stats is not None:stats[reason]+=1
         return None
@@ -56,8 +56,8 @@ def metadata(page,group,stats=None):
     if not lic:return reject('license_excluded_or_missing')
     if not author:return reject('author_missing')
     if not trusted_url(page_url,'commons.wikimedia.org') or not trusted_url(url,'upload.wikimedia.org'):return reject('untrusted_url')
-    if str(value('Restrictions')).strip():return reject('additional_restrictions')
-    if i.get('mime') not in ('image/jpeg','image/png') or min(i.get('width',0),i.get('height',0))<400:return reject('format_or_size')
+    if value('Restrictions') not in (None,'',[],{}) and str(value('Restrictions')).strip():return reject('additional_restrictions')
+    if i.get('mime') not in ('image/jpeg','image/png') or min(i.get('width',0),i.get('height',0))<(280 if training else 400):return reject('format_or_size')
     if not i.get('thumburl') and i.get('size',MAX_IMAGE+1)>MAX_IMAGE:return reject('file_too_large')
     title=page.get('title','')
     # Exclude obvious detail/interior/diagram files. Metadata is only a weak identity label.
