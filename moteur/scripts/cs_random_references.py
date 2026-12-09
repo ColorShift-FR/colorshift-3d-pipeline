@@ -18,7 +18,8 @@ CACHE=HOME/'learning-cache'
 STATE=AUTO/'collection.json'
 MAX_PHOTOS=6000
 MAX_TRIES=24
-TRAINING_FILTER_VERSION=5
+TRAINING_FILTER_VERSION=6
+MASK_METHOD='MASKRCNN_COCO_V1'
 # Reject clearly unsuitable subjects, not the mere mention of a show or parking.
 TRAINING_BAD_TITLE=re.compile(r'\b(interior|dashboard|wreck|crash|render|screenshot|collage|advertisement|scale model|toy car|engine bay)\b',re.I)
 
@@ -126,7 +127,7 @@ def cutout(path,box):
 class TrainingFilter:
     def __init__(self):
         from cs_cleanup_detector import VehicleDetector
-        self.detector=VehicleDetector();self.results={}
+        self.detector=VehicleDetector();self.results={};self.segmenter=None
     def inspect(self,paths):
         result=[]
         for path,r in zip(paths,self.detector.inspect_details(paths,training=True)):
@@ -134,7 +135,10 @@ class TrainingFilter:
             if ok and r.get('person_near_vehicle',r['person_detected']):ok=False;reason='person_near_vehicle'
             if ok and r['box'] is not None:
                 try:
-                    image,quality=cutout(path,r['box'])
+                    if self.segmenter is None:
+                        from cs_vehicle_mask import VehicleMask
+                        self.segmenter=VehicleMask()
+                    image,quality=self.segmenter.cutout(path,r['box'])
                     quality['background_person_detected']=bool(r['person_detected'])
                     self.results[str(path)]=(image,quality)
                 except (ValueError,RuntimeError) as e:ok=False;reason='uncertain_mask'
@@ -147,12 +151,13 @@ class TrainingFilter:
             result.append((ok,reason,confidence))
         return result
 
-def valid_records(state,cache=CACHE):
+def valid_records(state,cache=CACHE,allow_legacy=False):
     result=[];hashes=set()
     blocked=blocked_ids()
     for r in state['records']:
         try:
             if r.get('id') in blocked:continue
+            if not allow_legacy and (r.get('weak_mask_quality',{}).get('mask_method')!=MASK_METHOD or r.get('mask_review')=='REJECTED'):continue
             if r['split']!=split_for(r['group']) or not trusted_url(r['source_page'],'commons.wikimedia.org'):continue
             lic=license_id(r['license_url'])
             if not lic or lic.startswith('CC-BY-SA-') or lic!=r['license'] or not r.get('author'):continue
@@ -175,13 +180,40 @@ def migrate_filter(state):
     state['training_filter_version']=TRAINING_FILTER_VERSION
     return True
 
+def review_legacy_masks(state,detector,cache=CACHE,limit=12):
+    # Re-segment a bounded number of existing references locally. Preserve originals
+    # and old masks; pending/failed masks are excluded from all training.
+    candidates=[r for r in valid_records(state,cache,allow_legacy=True)
+                if r.get('weak_mask_quality',{}).get('mask_method')!=MASK_METHOD
+                and r.get('mask_review_version')!=TRAINING_FILTER_VERSION][:limit]
+    by_id={r['id']:r for r in state['records']}
+    for row in candidates:
+        source=Path(row['path']);record=by_id[row['id']]
+        ok,reason,_=detector.inspect([source])[0]
+        if ok:
+            target,quality=detector.results.pop(str(source))
+            path=cache/(record['id']+'-instance-v6.png')
+            temp=path.with_suffix('.tmp');target.save(temp,format='PNG');temp.replace(path)
+            record.update(weak_mask=path.name,weak_mask_sha256=sha(path),weak_mask_quality=quality,
+                          training_annotation='APPROXIMATE_INSTANCE_SINGLE_VIEW',
+                          use_masked_reference=bool(quality.get('background_person_detected')),mask_review='ACCEPTED')
+        else:
+            record.update(mask_review='REJECTED',mask_review_reason=reason)
+        record['mask_review_version']=TRAINING_FILTER_VERSION
+        save(STATE,state)
+        print('  Ancienne reference : '+('masque ameliore' if ok else 'exclue : '+reason),flush=True)
+
 def collect_round(budget=8):
     initialize()
     AUTO.mkdir(parents=True,exist_ok=True);CACHE.mkdir(parents=True,exist_ok=True)
     state=read_state()
     if migrate_filter(state):
         save(STATE,state)
-        print('Filtre apprentissage V5 : anciens rejets automatiques reconsideres ; exclusions utilisateur conservees.',flush=True)
+        print('Filtre apprentissage V6 : segmentation automobile ; anciennes references a revalider ; exclusions utilisateur conservees.',flush=True)
+    detector=None
+    if any(r.get('weak_mask_quality',{}).get('mask_method')!=MASK_METHOD and r.get('mask_review_version')!=TRAINING_FILTER_VERSION for r in state['records']):
+        detector=TrainingFilter()
+        review_legacy_masks(state,detector)
     if time.time()<state.get('retry_after',0):return 'RATE_LIMITED',valid_records(state)
     if shutil.disk_usage(CACHE).free<MIN_FREE:return 'DISK_LOW',valid_records(state)
     if len(state['records'])>=MAX_PHOTOS:return 'CACHE_FULL',valid_records(state)
@@ -189,13 +221,13 @@ def collect_round(budget=8):
     usable=valid_records(state)
     known={s:{model_group(r['group']) for r in usable if r['split']==s} for s in ('train','validation','test')}
     val_counts=Counter(r['group'] for r in usable if r['split']=='validation')
-    val_pairs={model_group(g) for g,n in val_counts.items() if n>=2}
-    complete=[g for g,n in val_counts.items() if n==1 and model_group(g) not in val_pairs]
+    val_pairs={model_group(g) for g,n in val_counts.items() if n>=3}
+    complete=[g for g,n in val_counts.items() if n<3 and model_group(g) not in val_pairs]
     priority='validation' if len(val_pairs)<2 else ('train' if len(known['train'])<2 else None)
     if priority:print(f'Collecte prioritaire : {priority} ({len(known[priority])}/2 groupes distincts)',flush=True)
     candidates=random_candidates(DB,attempted,731+int(state['round']),per_group=3,priority=priority,known_groups=val_pairs if priority=='validation' else known.get(priority,()),complete_groups=complete if priority=='validation' else ())
     if not candidates:return 'EXHAUSTED',valid_records(state)
-    detector=TrainingFilter()
+    if detector is None:detector=TrainingFilter()
     blocked=blocked_ids()
     hashes={r['sha256'] for r in state['records']}
     seen=[r.get('quality',{}).get('dhash') for r in state['records']]
@@ -222,7 +254,7 @@ def collect_round(budget=8):
                     target,quality=detector.results.pop(str(p))
                     path=CACHE/(r['id']+'-weak.png')
                     temp=path.with_suffix('.tmp');target.save(temp,format='PNG');temp.replace(path)
-                    record={**r,'weak_mask':path.name,'weak_mask_sha256':sha(path),'weak_mask_quality':quality,'use_masked_reference':bool(quality.get('background_person_detected')),'split':split_for(r['group']),'identity_status':'CATALOG_LABEL_UNVERIFIED','camera':'UNKNOWN','training_annotation':'APPROXIMATE_GRABCUT_SINGLE_VIEW','rights_status':'LICENSE_METADATA_ONLY'}
+                    record={**r,'weak_mask':path.name,'weak_mask_sha256':sha(path),'weak_mask_quality':quality,'use_masked_reference':bool(quality.get('background_person_detected')),'split':split_for(r['group']),'identity_status':'CATALOG_LABEL_UNVERIFIED','camera':'UNKNOWN','training_annotation':'APPROXIMATE_INSTANCE_SINGLE_VIEW','rights_status':'LICENSE_METADATA_ONLY'}
                     state['records'].append(record);hashes.add(h);seen.append(r['quality']['dhash']);saved+=1
                     print('  Photo retenue pour apprentissage (masque approximatif).',flush=True)
         except HTTPError as exc:
