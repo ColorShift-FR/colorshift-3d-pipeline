@@ -23,7 +23,7 @@ def cascade(model,x,pose,level):
     for stage in model.hr_stages[:level]:x=stage(x,pose)
     return x
 
-def patch_loss(model,base,pose,target,rng,baseline=False):
+def patch_loss(model,base,pose,target,rng,baseline=False,last_only=False):
     """One native target patch per eligible level, with matching lower-res context."""
     native=target.shape[-1]
     if native not in LEVELS:return base.new_zeros(()),0
@@ -52,7 +52,7 @@ def patch_loss(model,base,pose,target,rng,baseline=False):
         for d in (-1,-2):
             loss=loss+.5*F.l1_loss(torch.diff(pred,dim=d),torch.diff(t,dim=d))
         losses.append(loss);level_count=level
-    return torch.stack(losses).mean(),level_count
+    return (losses[-1] if last_only else torch.stack(losses).mean()),level_count
 
 @torch.no_grad()
 def render_2k(model,base,pose,tile=48):
