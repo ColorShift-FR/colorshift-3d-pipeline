@@ -5,7 +5,7 @@ import numpy as np
 from PIL import Image
 import torch
 from cs_v4_models import VIEWS20,INDICES,MeshV3,PRIMARY,pose_features,MAX_REFS
-from photo.network_v5 import VERSION,PhotoV5,all_views
+from photo.network_v5 import VERSION,PhotoV5,all_views,iter_2k
 from photo.losses_v5 import view_quality
 from photo.data_v5 import rgba,reference
 from cs_v5_train import WEIGHTS,MODE,METRICS_VERSION,ready
@@ -68,7 +68,7 @@ def main():
     if len(a.reference) not in (0,2,4) or not 128<=a.render_resolution<=2048:raise ValueError('Invalid reference count or resolution')
     build(include_scans=False);refs,suggestions=search(a.vehicle);row=exact_row(a.vehicle) if a.render_exact and not a.reference else None
     active=pair()
-    out=a.folder/'generated'/(time.strftime('%Y%m%d-%H%M%S')+'-v5');out.mkdir(parents=True,exist_ok=False)
+    out=a.folder/'generated'/(time.strftime('%Y%m%d-%H%M%S')+'-v6-2k');out.mkdir(parents=True,exist_ok=False)
     report=dict(version=VERSION,vehicle_requested=a.vehicle,status='STARTED',release='BLOCKED',qualified=False,identity_verified=False,dimensions_verified=False,views=[list(v) for v in VIEWS20])
     if active is not None:
         c=torch.load(active[0]/'photo.pt',map_location='cpu',weights_only=True)
@@ -143,13 +143,25 @@ def main():
             inputs=inputs.to('cuda')
             folder,ds=active;model=load_model(folder,ds,'photo','cuda')
             refposes=torch.stack(input_poses)[None].to('cuda')
-            views=all_views(model,inputs,refposes)[0].cpu()
+            bases=[]
+            trained_2k=int(model.hr_steps[2])>0
+            report['hr_training_steps']=model.hr_steps.cpu().tolist()
+            if trained_2k:
+                for i,high,base in iter_2k(model,inputs,refposes):
+                    save_view(out/f'{i:02d}.png',high)
+                    bases.append(base)
+                    del high
+                    print(f'Photo 2K : {i+1}/20',flush=True)
+                views=torch.stack(bases)
+            else:
+                views=all_views(model,inputs,refposes)[0].cpu()
+                for i,t in enumerate(views):save_view(out/f'{i:02d}.png',t)
+            report['learned_2k_output']=trained_2k
             report['primary_reference_count']=primary_count
             report['carimages_references']=[{k:r['meta'].get(k) for k in ('id','group','license','license_url','author','source_page','credit','attribution','sha256','catalog_url','manifest_doi','provider','provider_reference')} for r in online]
             if online:
                 for r in online:print('Reference : '+r['meta']['author']+' | '+r['meta']['license']+' | '+r['meta']['source_page'],flush=True)
             del model,inputs;torch.cuda.empty_cache()
-            for i,t in enumerate(views):save_view(out/f'{i:02d}.png',t)
             report['photo_source']='COLORSHIFT_OWN_REFERENCE_CONDITIONED';report['reference_count']=len(paths)
         with Image.open(out/'00.png') as im:report['native_resolution']=list(im.size)
         report['photo_quality']=view_quality(views)
