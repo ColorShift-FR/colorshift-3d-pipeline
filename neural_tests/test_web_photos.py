@@ -8,8 +8,8 @@ from cs_web_quality import inspect_image,near_duplicate
 from cs_web_photos import allowed_brand,valid_decision,discover_brands,approved_rows
 class WebPhotoTests(unittest.TestCase):
     def test_quality(self):
-        a=np.zeros((600,900),dtype=np.uint8)
-        a[:,::16]=220;a[::16,:]=220
+        y,x=np.indices((600,900))
+        a=(((x//16+y//16)%2)*180+35).astype(np.uint8)
         im=Image.fromarray(a)
         self.assertTrue(inspect_image(im)[0])
         self.assertFalse(inspect_image(im.filter(ImageFilter.GaussianBlur(8)))[0])

@@ -1,7 +1,7 @@
 """Low-rate worldwide Commons collector, isolated review queue and approved-only ingestion.
 No external detector or automatic semantic approval. No files are sent to GitHub.
 """
-import argparse,hashlib,io,json,re,shutil,threading,time
+import argparse,hashlib,io,json,re,shutil,threading,time,random
 from collections import Counter
 from pathlib import Path
 from urllib.error import HTTPError
@@ -91,9 +91,12 @@ def collect_round(root,budget=6):
     state=load_json(state_path,{'schema':1,'brand_index':0,'technical_rejected':0,'models':{},'cursor':{},'attempted':[]})
     if shutil.disk_usage(root).free<MIN_FREE:return 'DISK_LOW'
     existing=list(records(root))
-    if sum(not valid_decision(r,decisions(root,r)) for r in existing)>=PENDING_LIMIT:return 'QUEUE_FULL'
+    pending=sum(not valid_decision(r,decisions(root,r)) for r in existing)
+    if pending>=PENDING_LIMIT:return 'QUEUE_FULL'
     if not state.get('brands'):
         state['brands']=discover_brands()
+        # Avoid exhausting one alphabetical region of the global catalog first.
+        random.Random(731).shuffle(state['brands'])
         save(state_path,state)
     brands=state['brands']
     if not brands:return 'NO_BRANDS'
@@ -111,11 +114,16 @@ def collect_round(root,budget=6):
         if not models:continue
         cursor=state['cursor'].get(brand,0);category=models[cursor%len(models)];state['cursor'][brand]=cursor+1
         if sum(r['group']==category for r in existing)>=MAX_PER_MODEL:continue
+        # Discover explicit generation/variant children as new model candidates, not as the parent label.
+        if category not in state.setdefault('expanded',[]):
+            children=[c for c in subcats(category,100) if norm(c).startswith(norm(category)+' ') and not SKIP.search(c)]
+            models.extend(c for c in children if c not in models)
+            state['expanded'].append(category)
         group={'make':brand,'model':category[len(brand):].strip(),'category':category,'split':'train'}
         # The exact model is a candidate label, confirmed by a local reviewer.
         for page_index,page in enumerate(pages(category)):
             if page_index>=125:break
-            if count>=budget or examined>=40:break
+            if count>=budget or examined>=40 or pending>=PENDING_LIMIT:break
             pid=page.get('pageid')
             id='commons-'+str(pid)
             if id in known or id in attempted:continue
@@ -138,7 +146,7 @@ def collect_round(root,budget=6):
                 tmp=p.with_suffix('.part');tmp.write_bytes(raw);tmp.replace(p)
                 r.update(make=brand,file=p.relative_to(root).as_posix(),sha256=h,quality=metrics,source_category=category,web_review_required=True,downloaded_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()))
                 save(q/'items'/f'{id}.json',r)
-                existing.append(r);known.add(id);hashes.add(h);attempted.add(id);count+=1
+                existing.append(r);known.add(id);hashes.add(h);attempted.add(id);count+=1;pending+=1
                 if sum(x['group']==category for x in existing)>=MAX_PER_MODEL:break
             except HTTPError as e:
                 if e.code in (429,503):
@@ -153,14 +161,18 @@ def collect_round(root,budget=6):
 
 def loop(stop):
     while not stop.is_set():
-        root=catalog_root()
         wait=120
+        try:root=catalog_root()
+        except (OSError,ValueError,TypeError,KeyError):root=None
         if root:
             try:
                 status=collect_round(root)
                 save(queue(root)/'status.json',{'status':status})
                 if status=='RATE_LIMITED':wait=1800
                 elif status in ('QUEUE_FULL','DISK_LOW'):wait=600
+            except HTTPError as e:
+                wait=1800 if e.code in (429,503) else 600
+                print('WEB PHOTO : collecte reportee (HTTP '+str(e.code)+')',flush=True)
             except Exception as e:
                 print('WEB PHOTO : collecte reportee ('+type(e).__name__+')',flush=True)
                 wait=600
