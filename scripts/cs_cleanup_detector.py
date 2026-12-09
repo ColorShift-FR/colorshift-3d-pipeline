@@ -49,6 +49,8 @@ class VehicleDetector:
         print('Filtre de qualite local : '+DETECTOR+' / '+self.device,flush=True)
         self.model=fasterrcnn_mobilenet_v3_large_fpn(weights=weights,weights_backbone=None,min_size=640,max_size=960).eval().to(self.device)
     def inspect(self,paths):
+        return [r['decision'] for r in self.inspect_details(paths)]
+    def inspect_details(self,paths):
         tensors=[];sizes=[]
         for path in paths:
             with Image.open(path) as im:
@@ -59,4 +61,13 @@ class VehicleDetector:
         with self.torch.inference_mode():
             result=self.model(tensors)
         if len(result)!=len(paths):raise ValueError('Incomplete detector output')
-        return [classify(r['boxes'].cpu().tolist(),r['labels'].cpu().tolist(),r['scores'].cpu().tolist(),self.categories,*size) for r,size in zip(result,sizes)]
+        details=[]
+        for r,(w,h) in zip(result,sizes):
+            boxes=r['boxes'].cpu().tolist();labels=r['labels'].cpu().tolist();scores=r['scores'].cpu().tolist()
+            decision=classify(boxes,labels,scores,self.categories,w,h)
+            possible=[b for b,l,s in zip(boxes,labels,scores) if self.categories[l] in TARGETS and s>=MIN_CONFIDENCE]
+            main=max(possible,key=lambda b:(b[2]-b[0])*(b[3]-b[1])) if possible else None
+            box=[main[0]/w,main[1]/h,main[2]/w,main[3]/h] if main is not None and decision[0] else None
+            person=any(self.categories[l]=='person' and s>=.5 for l,s in zip(labels,scores))
+            details.append({'decision':decision,'box':box,'person_detected':person})
+        return details

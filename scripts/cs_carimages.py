@@ -128,12 +128,12 @@ def live_metadata(filename,group):
     if len(pages)!=1:return None
     parts=group.split('/')
     return metadata(pages[0],{'make':parts[0],'model':' '.join(parts[1:]),'category':group,'split':'train'})
-def cache_candidate(row,group,detector,blocked,seen):
+def cache_candidate(row,group,detector,blocked,seen,cache_root=None):
     meta=live_metadata(row['filename'],group)
     if not meta or meta['id'] in blocked or meta['license'].startswith('CC-BY-SA-'):return None
     if row.get('license') and meta['license']!=row['license']:return None
     ident=meta['id']
-    folder=HOME/'cache';folder.mkdir(parents=True,exist_ok=True)
+    folder=cache_root if cache_root is not None else HOME/'cache';folder.mkdir(parents=True,exist_ok=True)
     old=folder/(ident+'.json')
     if old.is_file():
         prior=json.loads(old.read_text(encoding='utf-8'))
