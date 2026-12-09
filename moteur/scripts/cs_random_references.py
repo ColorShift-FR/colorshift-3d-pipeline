@@ -12,6 +12,7 @@ from cs_carimages import HOME,DB,DOI,initialize,cache_candidate,carapi_photo,pro
 from cs_reference_download import CONFIG,default_library,save,sha,license_id,trusted_url
 from cs_web_quality import near_duplicate
 from cs_web_photos import BAD_TITLE
+from cs_common_vehicles import is_common
 ROOT=Path(__file__).resolve().parents[1]
 AUTO=ROOT/'local'/'v4-auto'
 CACHE=HOME/'learning-cache'
@@ -44,7 +45,7 @@ def split_for(group):
     return 'validation' if h==8 else ('test' if h==9 else 'train')
 
 def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1,priority=None,known_groups=(),complete_groups=()):
-    """Uniform random catalogue model groups; select one file per group per pass."""
+    """Prefer everyday models, preserving deterministic model-level splits and diversity."""
     if limit<=0:return []
     if not 1<=per_group<=5:raise ValueError('Reference group limit')
     with sqlite3.connect(db) as con:
@@ -63,21 +64,29 @@ def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1,priority=Non
         pools[split_for(g)].append([anchor]+same[:per_group-1])
     for pool in pools.values():rng.shuffle(pool)
     if priority in pools:
-        complete=set(complete_groups)
-        if complete:
-            completion=[r for r in rows if r['group_id'] in complete and split_for(r['group_id'])==priority]
-            rng.shuffle(completion)
-            completion.sort(key=lambda r:max(r.get('width',0),r.get('height',0))>=2400,reverse=True)
-            if completion:return completion[:limit]
-        known=set(known_groups)
+        complete=set(complete_groups);known=set(known_groups)
+        completion=[r for r in rows if r['group_id'] in complete and split_for(r['group_id'])==priority]
+        rng.shuffle(completion)
+        completion.sort(key=lambda r:max(r.get('width',0),r.get('height',0))>=2400,reverse=True)
         fresh=[r for group in pools[priority] if model_group(group[0]['group_id']) not in known for r in group[:1]]
-        if fresh:return fresh[:limit]
-    result=[]
-    # Ensure held-out examples are collected as well as training samples.
+        # Complete ordinary vehicle groups first, then discover new ones.
+        for pool in ([r for r in completion if is_common(r['group_id'])],
+                     [r for r in fresh if is_common(r['group_id'])],
+                     completion,fresh):
+            if pool:return pool[:limit]
+    result=[];draws=0
+    # Prefer common models for four of every five group draws, when available.
+    # Retain train/validation/test ordering and keep multiple views together.
     order=('validation','train','test','train','train','train','train','train')
     while len(result)<limit and any(pools.values()):
         for split in order:
-            if pools[split] and len(result)<limit:result.extend(pools[split].pop()[:limit-len(result)])
+            pool=pools[split]
+            if not pool or len(result)>=limit:continue
+            want_common=draws%5!=4
+            i=next((i for i in range(len(pool)-1,-1,-1)
+                    if is_common(pool[i][0]['group_id'])==want_common),len(pool)-1)
+            result.extend(pool.pop(i)[:limit-len(result)])
+            draws+=1
     return result
 
 def prioritize_carapi(candidates,attempted,limit=MAX_CARAPI_TRIES):
@@ -291,9 +300,15 @@ def collect_round(budget=8):
         priority='validation'
     else:
         priority='validation' if len(val_pairs)<2 else ('train' if len(known['train'])<2 else None)
+    # Keep common models represented in the independent validation set.
+    common_val={model_group(g) for g,n in val_counts.items() if n>=3 and is_common(g)}
+    if priority is None and len(common_val)<2 and state['round']%2==0:
+        priority='validation'
+        complete=[g for g,n in val_counts.items() if n<3 and is_common(g)]
     if priority:print(f'Collecte prioritaire : {priority} ({len(known[priority])}/2 groupes distincts)',flush=True)
     candidates=random_candidates(DB,attempted,731+int(state['round']),per_group=3,priority=priority,known_groups=val_pairs if priority=='validation' else known.get(priority,()),complete_groups=complete if priority=='validation' else ())
     if not candidates:return 'EXHAUSTED',valid_records(state)
+    print(f'Modeles courants prioritaires : {sum(is_common(r["group_id"]) for r in candidates)}/{len(candidates)} candidates.',flush=True)
     if carapi_available(state):candidates=prioritize_carapi(candidates,attempted)
     else:print(f'Wikidata en pause reseau ({max(1,int((state["carapi_retry_after"]-time.time())/60)+1)} min restantes) ; CarImages actif.',flush=True)
     if detector is None:detector=TrainingFilter()
