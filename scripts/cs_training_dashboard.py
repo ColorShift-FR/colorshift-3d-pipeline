@@ -10,7 +10,7 @@ ENUMS={
     'phase':{'STARTUP','CORPUS','INITIAL_TRAINING','TRAINING','VALIDATION','TEST','OBSERVATION','CYCLE_DONE','FINISHED'},
     'stage':{'photo','mesh','both'},
     'focus':{'photo','both'},
-    'photo_architecture':{'FLOW_64','REFERENCE_128'},
+    'photo_architecture':{'FLOW_64','REFERENCE_128','MULTI_REFERENCE_128'},
     'observation_decision':{'ACCEPTED','REJECTED'},
     'observation_mode':{'NEW_REFERENCES','REHEARSAL'},
     'dataset':{'COLORSHIFT_SYNTHETIC','COLORSHIFT_REVIEWED_REAL','REVIEWED_CUSTOM'},

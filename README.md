@@ -1,3 +1,15 @@
+# ColorShift V4 — références réelles → 20 vues → 3D
+Prototype expérimental, modèles propres entraînés localement. Procédure active : [GENERATION.md](GENERATION.md).
+
+1. MISE_A_JOUR.bat
+2. CARIMAGES.bat (index gratuit de références photo)
+3. PREPARER_3DREALCAR.bat ou AJOUTER_DONNEES.bat (corpus réel apparié)
+4. ENTRAINER.bat (3D, Photo V4, adaptation 3D)
+5. DEMARRER.bat (2 ou 4 photos client, références gratuites facultatives, 20 vues, brouillon GLB)
+
+Ne pas relancer le nettoyage destructif des scans déjà nettoyés. Les anciens poids et données locales restent intacts. ARRETER.bat interrompt le worker ; DIAGNOSTIC_3DREALCAR.bat lit les erreurs locales ; [suivi agrégé](https://github.com/ColorShift-FR/colorshift-3d-pipeline/issues/6). Aucun actif local envoyé. Voir [WINDOWS.md](WINDOWS.md) pour l'installation et [REFERENCES.md](REFERENCES.md) pour les sources et droits.
+
+## Banc de qualification historique (distinct du pipeline V4)
 # ColorShift — Photo et 3D
 Prototype multi-véhicules non qualifié. La BMW M3 Competition G80 est une référence de régression, pas une contrainte du moteur. Approche géométrie source conservée ; pas de reconstruction photo-only.
 ## Windows / RTX NVIDIA
