@@ -49,6 +49,12 @@ def main():
     active=pair()
     out=a.folder/'generated'/(time.strftime('%Y%m%d-%H%M%S')+'-v3');out.mkdir(parents=True,exist_ok=False)
     report=dict(version=VERSION,vehicle_requested=a.vehicle,status='STARTED',release='BLOCKED',qualified=False,identity_verified=False,dimensions_verified=False,views=[list(v) for v in VIEWS20])
+    request=a.folder/'request.json'
+    if request.is_file():
+        identity=json.loads(request.read_text(encoding='utf-8')).get('vehiclesdb')
+        if identity:
+            report['vehiclesdb']=identity
+            print(identity['attribution']['text']+' — '+identity['attribution']['url'],flush=True)
     def finish(code,status):
         report['status']=status
         (out/'report.json').write_text(json.dumps(report,indent=2,ensure_ascii=False),encoding='utf-8')

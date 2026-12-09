@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 from vehicle_profile import load,slug,digest
 from license_gate import verify
 from source_discovery import discover
+import cs_vehiclesdb as vdb
 ROOT=Path(__file__).resolve().parents[1]
 CATALOG=ROOT/'source'/'vehicles'
 def folder_for(name,root=CATALOG):
@@ -36,6 +37,26 @@ def choose():
     name=input('Vehicule : ').strip()
     if not name:return None
     folder=create_request(name)
+    if vdb.configured():
+        try:
+            request=folder/'request.json'
+            cached=json.loads(request.read_text(encoding='utf-8')).get('vehiclesdb')
+            if cached:
+                vdb.validated_id(cached['id'])
+                print('Modele enregistre : '+cached['id'])
+                print(vdb.CREDIT+' — '+vdb.CREDIT_URL)
+            else:
+                print('Resolution VehiclesDB : 1 credit par demande.')
+                data=vdb.resolve(name)
+                ident=vdb.choose_match(data)
+                if not ident:return None
+                vdb.save_request(request,vdb.identity_record(ident,data))
+        except vdb.ResolverError as exc:
+            print('Resolution interrompue : '+exc.code,flush=True)
+            if exc.status==402:print('Credits VehiclesDB epuises. Aucun achat automatique.')
+            return None
+    else:
+        print('VehiclesDB non configure : identification locale uniquement.')
     print('Generation V3 : recherche de references exactes, 20 vues puis reconstruction locale. Une ou deux photos peuvent etre necessaires.')
     return folder
 def command(folder):
