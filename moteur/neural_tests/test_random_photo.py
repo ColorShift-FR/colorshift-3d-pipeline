@@ -90,3 +90,29 @@ class RandomPhotoTests(unittest.TestCase):
         self.assertIn('www.wikidata.org',provider_error_detail(err))
         with patch('cs_carimages.json_endpoint',side_effect=err):
             with self.assertRaises(URLError):wikidata_photo('Ford','Focus')
+    def test_common_vehicle_priority(self):
+        from cs_common_vehicles import is_common
+        from cs_random_references import unsuitable_title
+        from photo.data_v5 import preferred_order
+        common=['renault/clio','peugeot/206','citroen/ds-3','ds-automobiles/ds-3','bmw/3-series','volkswagen/golf','audi/a3','dacia/sandero']
+        self.assertTrue(all(is_common(g) for g in common))
+        self.assertFalse(is_common('austin/1300'))
+        self.assertFalse(is_common('bugatti/veyron'))
+        self.assertTrue(unsuitable_title('Austin_chassis-Body_removed.jpg'))
+        self.assertTrue(unsuitable_title('Fahrgestell eines Autos.jpg'))
+        self.assertFalse(unsuitable_title('Renault Clio at a car show.jpg'))
+        groups=['austin/1300','bugatti/veyron']+common
+        ordered=preferred_order(groups,lambda g:g)
+        self.assertEqual(sum(is_common(g) for g in ordered[:5]),4)
+        self.assertEqual(set(ordered),set(groups))
+        with tempfile.TemporaryDirectory() as d:
+            db=Path(d)/'i.sqlite'
+            ordinary=next(g for g in common if split_for(g)=='train')
+            rare=next('rare/model'+str(i) for i in range(100) if split_for('rare/model'+str(i))=='train')
+            with sqlite3.connect(db) as c:
+                c.execute('CREATE TABLE photos (id TEXT, group_id TEXT, filename TEXT)')
+                c.executemany('INSERT INTO photos VALUES (?,?,?)',[('1',rare+'/v1','Rare.jpg'),('2',ordinary+'/v1','Ordinary.jpg'),('3',ordinary+'/v1','Chassis.jpg')])
+            first=random_candidates(db,set(),42,limit=1,priority='train')
+            self.assertEqual(first[0]['id'],'2')
+            fallback=random_candidates(db,{'2'},42,limit=1,priority='train')
+            self.assertEqual(fallback[0]['id'],'1')
