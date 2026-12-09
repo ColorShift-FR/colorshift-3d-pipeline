@@ -64,6 +64,9 @@ def prepare_vehicle(data,manifest,name,group,split,source,proof,author,url,revie
             if anonymous:raise PreparationFailure(label,folder/(label+'.log'),p.returncode)
             record('prepare' if label=='volume' else 'photo',classify((folder/(label+'.log')).read_text(encoding='utf-8',errors='replace')));p.check_returncode()
     run('volume',['blender','--disable-autoexec','-b','--python-exit-code','1','-P',ROOT/'scripts/cs_voxelize.py','--',raw,folder,axis])
+    if anonymous:
+        audit=json.loads((folder/'geometry-audit.json').read_text(encoding='utf-8'))
+        print('Geometrie extraite : '+json.dumps(audit.get('foreground_audit',{})),flush=True)
     env={**os.environ,'CS_CAMERAS':str(folder/'fixed-cameras.json'),'CS_RESOLUTION':'128','CS_SAMPLES':'64'}
     run('render',['blender','--disable-autoexec','-b',folder/'normalized.blend','--python-exit-code','1','-P',ROOT/'scripts/render.py','--',folder/'views'],env)
     from PIL import Image

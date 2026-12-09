@@ -21,6 +21,9 @@ if any(o.type=='ARMATURE' for o in s.objects) or any(o.animation_data for o in o
 if axis=='AUTO':
     sys.path.insert(0,str(Path(__file__).resolve().parent))
     from cs_scan_orientation import estimate_frame
+    from cs_blender_foreground import isolate
+    objects,foreground_audit=isolate(objects)
+    bpy.context.view_layer.update()
     # The source axis convention is not assumed to be the final upright frame.
     samples=[]
     deps=bpy.context.evaluated_depsgraph_get()
@@ -35,6 +38,7 @@ if axis=='AUTO':
     print('CS_ORIENTATION: '+json.dumps(orientation_audit),flush=True)
 else:
     orientation_audit={'method':'reviewed_axis'}
+    foreground_audit={'method':'reviewed_source'}
     rot=Matrix.Rotation({'+X':0,'+Y':-math.pi/2,'-X':math.pi,'-Y':math.pi/2}[axis],4,'Z')
 world={o.name:o.matrix_world.copy() for o in objects}
 for o in objects:o.parent=None;o.matrix_world=rot@world[o.name]
@@ -91,6 +95,6 @@ np.save(folder/'occupancy.npy',vox,allow_pickle=False)
 views=[(az,el) for el in [0,20,45] for az in range(0,360,60)]
 views += [(90,0),(270,0),(45,20),(135,20),(225,20),(315,20),(0,90)];views.remove((60,45))
 (folder/'fixed-cameras.json').write_text(json.dumps({'views':views,'center':[0,0,0],'radius':2,'ortho_scale':1.12}),encoding='utf-8')
-(folder/'geometry-audit.json').write_text(json.dumps({'normalized_span':.82,'occupancy_resolution':32,'triangles':len(faces),'annotation':'approximate surface plus balanced parity fill; not exact solid ground truth','front_axis_input':axis,'heading_verified':axis!='AUTO','orientation_method':'multi_axis_pca' if axis=='AUTO' else 'reviewed_axis','orientation_audit':orientation_audit},indent=2),encoding='utf-8')
+(folder/'geometry-audit.json').write_text(json.dumps({'normalized_span':.82,'occupancy_resolution':32,'triangles':len(faces),'annotation':'approximate surface plus balanced parity fill; not exact solid ground truth','front_axis_input':axis,'heading_verified':axis!='AUTO','orientation_method':'multi_axis_pca' if axis=='AUTO' else 'reviewed_axis','orientation_audit':orientation_audit,'foreground_audit':foreground_audit},indent=2),encoding='utf-8')
 bpy.ops.file.pack_all()
 bpy.ops.wm.save_as_mainfile(filepath=str(folder/'normalized.blend'))

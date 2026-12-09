@@ -47,15 +47,24 @@ def main():
         elif not counts['test']:split='test'
         else:split=min(counts,key=lambda s:counts[s]/({'train':.8,'validation':.1,'test':.1}[s]))
         print('Repartition : '+split)
-        meshes=[folder/n for n in ('export_refined.obj','textured_output.obj','texture_output.obj','export.obj') if (folder/n).is_file() and ordinary(folder/n)]
+        meshes=[folder/n for n in ('textured_output.obj','texture_output.obj','export_refined.obj','export.obj') if (folder/n).is_file() and ordinary(folder/n)]
         if shutil.disk_usage(DATA).free<5*1024**3:
             print('Espace disque insuffisant : arret propre, exemples deja prepares conserves.',flush=True)
             break
         # Prefer refined textured geometry; other meshes are tried only if present.
         if not meshes:continue
         try:
-            # One candidate per scan; no raw mesh substitution after a failed geometry gate.
-            prepare_vehicle(data,manifest,name,group,split,meshes[0],proof,author,url,reviewer,'AUTO',frames,folder.name,anonymous=True)
+            # Try alternate scanner meshes only after a known geometry rejection.
+            # A technical/render error is never hidden by switching inputs.
+            for j,mesh in enumerate(meshes):
+                try:
+                    print('Maillage candidat : '+mesh.name,flush=True)
+                    prepare_vehicle(data,manifest,name,group,split,mesh,proof,author,url,reviewer,'AUTO',frames,folder.name,anonymous=True)
+                    break
+                except PreparationFailure as exc:
+                    if not exc.geometry_rejection or j==len(meshes)-1:raise
+                    print('Candidat geometrique rejete : '+exc.signature,flush=True)
+                    print('Essai du maillage alternatif.',flush=True)
             prepared+=1
             consecutive_geometry=0
             results.append({'scan':folder.name,'status':'PREPARED_PROVISIONAL','split':split})
