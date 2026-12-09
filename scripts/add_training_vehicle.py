@@ -4,9 +4,18 @@ from pathlib import Path
 from cs_models import VIEWS
 from cs_dataset import digest
 from incidents import record,flush,classify
+from cs_prepare_diagnostics import error_signature,known_geometry_failure,tail
 from intake_bmw import ask_file
 ROOT=Path(__file__).resolve().parents[1]
 DATA=ROOT/'source/training'
+class PreparationFailure(RuntimeError):
+    def __init__(self,stage,log,returncode):
+        self.stage=stage;self.log=log;self.returncode=returncode
+        self.details=tail(log,40)
+        self.signature=error_signature(self.details)
+        self.geometry_rejection=stage=='volume' and known_geometry_failure(self.signature)
+        super().__init__(f'{stage}: {self.signature} (code {returncode})')
+
 def main():
     DATA.mkdir(parents=True,exist_ok=True)
     name=input('Identite exacte du vehicule (marque, modele, annee, variante) : ').strip()
@@ -52,7 +61,7 @@ def prepare_vehicle(data,manifest,name,group,split,source,proof,author,url,revie
         with (folder/(label+'.log')).open('w',encoding='utf-8') as f:
             p=subprocess.run(list(map(str,cmd)),env=env,stdout=f,stderr=subprocess.STDOUT)
         if p.returncode:
-            if anonymous:raise subprocess.CalledProcessError(p.returncode,cmd)
+            if anonymous:raise PreparationFailure(label,folder/(label+'.log'),p.returncode)
             record('prepare' if label=='volume' else 'photo',classify((folder/(label+'.log')).read_text(encoding='utf-8',errors='replace')));p.check_returncode()
     run('volume',['blender','--disable-autoexec','-b','--python-exit-code','1','-P',ROOT/'scripts/cs_voxelize.py','--',raw,folder,axis])
     env={**os.environ,'CS_CAMERAS':str(folder/'fixed-cameras.json'),'CS_RESOLUTION':'128','CS_SAMPLES':'64'}

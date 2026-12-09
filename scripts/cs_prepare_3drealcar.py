@@ -2,7 +2,7 @@
 import json,os,subprocess,shutil
 from collections import Counter
 from pathlib import Path
-from add_training_vehicle import DATA,prepare_vehicle
+from add_training_vehicle import DATA,prepare_vehicle,PreparationFailure
 from cs_3drealcar_cleanup import scan_folders,frames_in,verify_scope,ordinary,MAX_KEEP,MIN_AUTO_KEEP
 from intake_bmw import ask_file
 from cs_v3_catalog import build
@@ -33,6 +33,8 @@ def main():
     url='https://xiaobiaodu.github.io/3drealcar/download.html'
     results=[]
     prepared=0
+    consecutive_geometry=0
+    aborted=False
     for i,folder in enumerate(scans,1):
         verify_scope(root,folder)
         frames=[p for _,p in frames_in(folder)]
@@ -51,19 +53,31 @@ def main():
             break
         # Prefer refined textured geometry; other meshes are tried only if present.
         if not meshes:continue
-        before=set(DATA.iterdir())
         try:
             # One candidate per scan; no raw mesh substitution after a failed geometry gate.
             prepare_vehicle(data,manifest,name,group,split,meshes[0],proof,author,url,reviewer,'AUTO',frames,folder.name,anonymous=True)
             prepared+=1
+            consecutive_geometry=0
             results.append({'scan':folder.name,'status':'PREPARED_PROVISIONAL','split':split})
+        except PreparationFailure as exc:
+            print(str(exc),flush=True)
+            print(exc.details,flush=True)
+            results.append({'scan':folder.name,'status':'SKIPPED_PREPARATION','error':type(exc).__name__,'stage':exc.stage,'geometry_rejection':exc.geometry_rejection})
+            consecutive_geometry+=1
+            if not exc.geometry_rejection or consecutive_geometry>=3:
+                aborted=True
+                print('Arret de protection : erreur de Blender ou trois rejets geometriques consecutifs. Corriger la cause avant de reprendre.',flush=True)
         except (ValueError,subprocess.CalledProcessError,OSError) as exc:
-            print('Scan non prepare : '+type(exc).__name__+' ; logs locaux conserves.',flush=True)
+            print('Scan non prepare : '+str(exc),flush=True)
             results.append({'scan':folder.name,'status':'SKIPPED_PREPARATION','error':type(exc).__name__})
+            consecutive_geometry+=1
+            if isinstance(exc,(OSError,subprocess.CalledProcessError)) or consecutive_geometry>=3:
+                aborted=True
         from cs_3drealcar_inventory import save
         save(OUT/'preparation-bilan.json',{'scans':results})
         print(f'Progression : {i}/{len(scans)} ; {prepared} prepares',flush=True)
+        if aborted:break
     build()
     print('Preparation terminee. Les sources 0-200 ne sont pas modifiees par cette commande.')
-    return 0 if prepared else 2
+    return 2 if aborted or not prepared else 0
 if __name__=='__main__':raise SystemExit(main())
