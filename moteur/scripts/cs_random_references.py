@@ -49,7 +49,8 @@ def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1,priority=Non
     rng=random.Random(seed)
     pools={s:[] for s in ('train','validation','test')}
     for g,items in by.items():
-        anchor=rng.choice(items)
+        hi=[r for r in items if max(r.get('width',0),r.get('height',0))>=2400]
+        anchor=rng.choice(hi if hi and rng.random()<.85 else items)
         same=[r for r in items if r['group_id']==anchor['group_id'] and r['id']!=anchor['id']]
         rng.shuffle(same)
         same.sort(key=lambda r:max(r.get('width',0),r.get('height',0))>=2400,reverse=True)
@@ -60,6 +61,7 @@ def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1,priority=Non
         if complete:
             completion=[r for r in rows if r['group_id'] in complete and split_for(r['group_id'])==priority]
             rng.shuffle(completion)
+            completion.sort(key=lambda r:max(r.get('width',0),r.get('height',0))>=2400,reverse=True)
             if completion:return completion[:limit]
         known=set(known_groups)
         fresh=[r for group in pools[priority] if model_group(group[0]['group_id']) not in known for r in group[:1]]
@@ -212,6 +214,7 @@ def collect_round(budget=8):
     if migrate_filter(state):
         save(STATE,state)
         print('Filtre apprentissage V7 : segmentation automobile ; anciennes references a revalider ; exclusions utilisateur conservees.',flush=True)
+    if shutil.disk_usage(CACHE).free<MIN_FREE:return 'DISK_LOW',valid_records(state)
     detector=None
     if any(r.get('weak_mask_quality',{}).get('mask_method')!=MASK_METHOD and r.get('mask_review_version')!=TRAINING_FILTER_VERSION for r in state['records']):
         detector=TrainingFilter()
@@ -225,7 +228,12 @@ def collect_round(budget=8):
     val_counts=Counter(r['group'] for r in usable if r['split']=='validation')
     val_pairs={model_group(g) for g,n in val_counts.items() if n>=3}
     complete=[g for g,n in val_counts.items() if n<3 and model_group(g) not in val_pairs]
-    priority='validation' if len(val_pairs)<2 else ('train' if len(known['train'])<2 else None)
+    hr_val={model_group(r['group']) for r in usable if r['split']=='validation' and r.get('weak_mask_quality',{}).get('target_resolution',0)>=2048 and val_counts[r['group']]>=3}
+    if len(val_pairs)>=2 and len(hr_val)<2 and state['round']%2==0:
+        complete=[g for g,n in val_counts.items() if model_group(g) not in hr_val]
+        priority='validation'
+    else:
+        priority='validation' if len(val_pairs)<2 else ('train' if len(known['train'])<2 else None)
     if priority:print(f'Collecte prioritaire : {priority} ({len(known[priority])}/2 groupes distincts)',flush=True)
     candidates=random_candidates(DB,attempted,731+int(state['round']),per_group=3,priority=priority,known_groups=val_pairs if priority=='validation' else known.get(priority,()),complete_groups=complete if priority=='validation' else ())
     if not candidates:return 'EXHAUSTED',valid_records(state)
