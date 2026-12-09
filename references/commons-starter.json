@@ -3,7 +3,11 @@
     "make": "BMW",
     "model": "M3 G80",
     "category": "BMW M3 (G80)",
-    "split": "train"
+    "split": "train",
+    "additional_categories": [
+      "BMW M3 Competition (G80)",
+      "BMW M3 CS (G80)"
+    ]
   },
   {
     "make": "Peugeot",
@@ -15,7 +19,10 @@
     "make": "Renault",
     "model": "Clio IV",
     "category": "Renault Clio IV",
-    "split": "train"
+    "split": "train",
+    "additional_categories": [
+      "Renault Clio RS IV"
+    ]
   },
   {
     "make": "Volkswagen",
@@ -51,7 +58,10 @@
     "make": "Toyota",
     "model": "Yaris XP210 Europe",
     "category": "Toyota Yaris (XP210, Europe)",
-    "split": "train"
+    "split": "train",
+    "additional_categories": [
+      "Toyota Yaris Hybrid (XP210, Europe)"
+    ]
   },
   {
     "make": "Dacia",
@@ -75,7 +85,12 @@
     "make": "Honda",
     "model": "Civic X",
     "category": "Honda Civic (2015)",
-    "split": "validation"
+    "split": "validation",
+    "additional_categories": [
+      "Honda Civic (2015) hatchback",
+      "Honda Civic (2015) sedan",
+      "Honda Civic (2015) coupe"
+    ]
   },
   {
     "make": "Fiat",

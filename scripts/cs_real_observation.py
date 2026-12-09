@@ -58,7 +58,11 @@ def observe_once(base_folder,device='cuda',limit=32,batch=2):
     root=Path(config['root']).resolve()
     if not root.is_dir():
         print('References : dossier indisponible, poursuite synthetique.',flush=True);return 'LIBRARY_UNAVAILABLE'
-    rows=reference_rows(root);train=[r for r in rows if r['split']=='train'];val=[r for r in rows if r['split']=='validation']
+    rows=reference_rows(root)
+    # New license classes must never inherit an old approval. Newly downloaded files require review.
+    approved=config.get('approved_files')
+    rows=[r for r in rows if (not r['license'].startswith('CC-BY-SA-') or config.get('allow_sharealike') is True) and (approved is None or r['id']+':'+r['sha256'] in approved)]
+    train=[r for r in rows if r['split']=='train'];val=[r for r in rows if r['split']=='validation']
     if not train or not val:
         print('References : corpus train/validation insuffisant.',flush=True);return 'WAITING_FOR_DATA'
     folder=ROOT/'local'/'reference-observation';folder.mkdir(parents=True,exist_ok=True)
