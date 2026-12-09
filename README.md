@@ -34,3 +34,5 @@ Voir [VEHICULES.md](VEHICULES.md). DEMARRER demande une identité précise ; IMP
 ENTRAINER.bat prépare désormais automatiquement un corpus procédural original et entraîne les deux modèles propres. Voir [GENERATION.md](GENERATION.md). Les véhicules réels restent dépendants d'un corpus autorisé distinct.
 
 AJOUTER_DONNEES.bat construit les exemples réels à partir de GLB autorisés, rend 24 vues et calcule une annotation volumétrique approximative. Voir GENERATION.md. Pour le premier essai, ENTRAINER.bat sans corpus réel crée automatiquement le corpus fictif.
+
+ENTRAINER.bat : apprentissage autonome avec points, alternance Photo/3D, conservation conditionnelle des poids et reprise locale. Voir GENERATION.md. Arrêt sur plateau par défaut, pas de relance à chaque cycle.
