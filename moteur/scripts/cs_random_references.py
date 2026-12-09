@@ -8,7 +8,7 @@ from collections import Counter,defaultdict
 from urllib.error import HTTPError,URLError
 import numpy as np
 from PIL import Image,ImageOps
-from cs_carimages import HOME,DB,DOI,initialize,cache_candidate,old_ids,MIN_FREE
+from cs_carimages import HOME,DB,DOI,initialize,cache_candidate,carapi_photo,old_ids,MIN_FREE
 from cs_reference_download import CONFIG,default_library,save,sha,license_id,trusted_url
 from cs_web_quality import near_duplicate
 from cs_web_photos import BAD_TITLE
@@ -18,6 +18,7 @@ CACHE=HOME/'learning-cache'
 STATE=AUTO/'collection.json'
 MAX_PHOTOS=6000
 MAX_TRIES=24
+MAX_CARAPI_TRIES=8
 TRAINING_FILTER_VERSION=7
 MASK_METHOD='MASKRCNN_COCO_HR_V1'
 # Reject clearly unsuitable subjects, not the mere mention of a show or parking.
@@ -73,6 +74,35 @@ def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1,priority=Non
         for split in order:
             if pools[split] and len(result)<limit:result.extend(pools[split].pop()[:limit-len(result)])
     return result
+
+def prioritize_carapi(candidates,attempted,limit=MAX_CARAPI_TRIES):
+    """One bounded lookup per model, before direct catalogue photo attempts."""
+    preferred=[];seen=set()
+    for row in candidates:
+        group=model_group(row['group_id'])
+        if group in seen:continue
+        seen.add(group)
+        ident='carapi:'+group
+        if ident not in attempted:
+            preferred.append(dict(id=ident,group_id=group,provider='CarAPI/Wikidata'))
+        if len(preferred)>=limit:break
+    return preferred+list(candidates)
+
+def resolve_carapi(row,db=DB):
+    make,model=row['group_id'].split('/',1)
+    photo=carapi_photo(make.replace('-',' '),model.replace('-',' '))
+    if not photo:return None
+    # Match the exact Commons filename against the existing index to recover
+    # a generation label. Never assign a generic P18 photo to an arbitrary generation.
+    def normalize(name):
+        return name.removeprefix('File:').replace('_',' ').strip().casefold()
+    with sqlite3.connect(db) as con:
+        con.row_factory=sqlite3.Row
+        indexed=con.execute('SELECT group_id,filename FROM photos WHERE group_id=? OR group_id LIKE ?',
+                            (row['group_id'],row['group_id']+'/%'))
+        groups={r['group_id'] for r in indexed if normalize(r['filename'])==normalize(photo['filename'])}
+    group=next(iter(groups)) if len(groups)==1 else row['group_id']
+    return {**photo,'id':row['id'],'group_id':group}
 
 def blocked_ids():
     from cs_web_photos import records,decisions,valid_decision
@@ -237,6 +267,7 @@ def collect_round(budget=8):
     if priority:print(f'Collecte prioritaire : {priority} ({len(known[priority])}/2 groupes distincts)',flush=True)
     candidates=random_candidates(DB,attempted,731+int(state['round']),per_group=3,priority=priority,known_groups=val_pairs if priority=='validation' else known.get(priority,()),complete_groups=complete if priority=='validation' else ())
     if not candidates:return 'EXHAUSTED',valid_records(state)
+    candidates=prioritize_carapi(candidates,attempted)
     if detector is None:detector=TrainingFilter()
     blocked=blocked_ids()
     hashes={r['sha256'] for r in state['records']}
@@ -245,12 +276,24 @@ def collect_round(budget=8):
     saved=0;status='COLLECTING';stats=Counter()
     state['round']+=1
     for row in candidates:
+        attempt_id=str(row['id'])
+        is_carapi=row.get('provider')=='CarAPI/Wikidata'
         if saved>=budget or len(state['records'])>=MAX_PHOTOS:break
-        print('Recherche aleatoire : '+row['group_id'],flush=True)
+        print(('CarAPI prioritaire : ' if is_carapi else 'CarImages secours : ')+row['group_id'],flush=True)
         try:
             before=stats.copy()
+            if is_carapi:
+                try:resolved=resolve_carapi(row)
+                except HTTPError as exc:
+                    if exc.code in (429,503):raise
+                    stats['carapi_http_'+str(exc.code)]+=1;continue
+                except (OSError,ValueError,RuntimeError) as exc:
+                    stats['carapi_unavailable']+=1;print('  CarAPI indisponible : '+type(exc).__name__,flush=True);continue
+                if not resolved:
+                    attempted.add(attempt_id);stats['carapi_no_photo']+=1;continue
+                row=resolved
             candidate=cache_candidate(row,row['group_id'],detector,blocked,seen,cache_root=CACHE,training=True,stats=stats)
-            attempted.add(str(row['id']))
+            attempted.add(attempt_id)
             if not candidate:
                 state['rejected']+=1
                 reasons=list((stats-before).elements())
@@ -266,7 +309,8 @@ def collect_round(budget=8):
                     temp=path.with_suffix('.tmp');target.save(temp,format='PNG');temp.replace(path)
                     record={**r,'weak_mask':path.name,'weak_mask_sha256':sha(path),'weak_mask_quality':quality,'use_masked_reference':bool(quality.get('background_person_detected')),'split':split_for(r['group']),'identity_status':'CATALOG_LABEL_UNVERIFIED','camera':'UNKNOWN','training_annotation':'APPROXIMATE_INSTANCE_SINGLE_VIEW','rights_status':'LICENSE_METADATA_ONLY'}
                     state['records'].append(record);hashes.add(h);seen.append(r['quality']['dhash']);saved+=1
-                    print('  Photo retenue pour apprentissage (masque approximatif).',flush=True)
+                    stats['accepted_carapi' if is_carapi else 'accepted_carimages']+=1
+                    print('  Photo retenue : '+r['provider']+' | '+str(quality.get('target_resolution',256))+' px',flush=True)
         except HTTPError as exc:
             if exc.code in (429,503):
                 try:delay=max(1800,int(exc.headers.get('Retry-After','1800')))
@@ -292,5 +336,5 @@ def collect_round(budget=8):
     rows=valid_records(state)
     save(AUTO/'collection-diagnostic.json',{'filter_version':TRAINING_FILTER_VERSION,'round':state['round'],'accepted':saved,'status':status,'reasons':dict(stats)})
     print('Motifs de rejet : '+json.dumps(dict(stats),ensure_ascii=False),flush=True)
-    print(f'CARIMAGES | +{saved} photos | {len(rows)} utilisables | {len(attempted)} candidates examinees',flush=True)
+    print(f'CARAPI / CARIMAGES | +{saved} photos (CarAPI {stats["accepted_carapi"]}, CarImages {stats["accepted_carimages"]}) | {len(rows)} utilisables | {len(attempted)} candidates examinees',flush=True)
     return status,rows
