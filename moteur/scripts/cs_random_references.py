@@ -8,7 +8,7 @@ from collections import Counter,defaultdict
 from urllib.error import HTTPError,URLError
 import numpy as np
 from PIL import Image,ImageOps
-from cs_carimages import HOME,DB,DOI,initialize,cache_candidate,carapi_photo,old_ids,MIN_FREE
+from cs_carimages import HOME,DB,DOI,initialize,cache_candidate,carapi_photo,provider_error_detail,old_ids,MIN_FREE
 from cs_reference_download import CONFIG,default_library,save,sha,license_id,trusted_url
 from cs_web_quality import near_duplicate
 from cs_web_photos import BAD_TITLE
@@ -19,6 +19,8 @@ STATE=AUTO/'collection.json'
 MAX_PHOTOS=6000
 MAX_TRIES=24
 MAX_CARAPI_TRIES=8
+CARAPI_BACKOFF_MIN=900
+CARAPI_BACKOFF_MAX=3600
 TRAINING_FILTER_VERSION=7
 MASK_METHOD='MASKRCNN_COCO_HR_V1'
 # Reject clearly unsuitable subjects, not the mere mention of a show or parking.
@@ -87,6 +89,20 @@ def prioritize_carapi(candidates,attempted,limit=MAX_CARAPI_TRIES):
             preferred.append(dict(id=ident,group_id=group,provider='CarAPI/Wikidata'))
         if len(preferred)>=limit:break
     return preferred+list(candidates)
+
+def carapi_available(state,now=None):
+    return (time.time() if now is None else now)>=state.get('carapi_retry_after',0)
+
+def pause_carapi(state,now=None):
+    failures=min(3,int(state.get('carapi_failures',0))+1)
+    delay=min(CARAPI_BACKOFF_MAX,CARAPI_BACKOFF_MIN*2**(failures-1))
+    state['carapi_failures']=failures
+    state['carapi_retry_after']=(time.time() if now is None else now)+delay
+    return delay
+
+def resume_carapi(state):
+    state['carapi_failures']=0
+    state['carapi_retry_after']=0
 
 def resolve_carapi(row,db=DB):
     make,model=row['group_id'].split('/',1)
@@ -267,7 +283,8 @@ def collect_round(budget=8):
     if priority:print(f'Collecte prioritaire : {priority} ({len(known[priority])}/2 groupes distincts)',flush=True)
     candidates=random_candidates(DB,attempted,731+int(state['round']),per_group=3,priority=priority,known_groups=val_pairs if priority=='validation' else known.get(priority,()),complete_groups=complete if priority=='validation' else ())
     if not candidates:return 'EXHAUSTED',valid_records(state)
-    candidates=prioritize_carapi(candidates,attempted)
+    if carapi_available(state):candidates=prioritize_carapi(candidates,attempted)
+    else:print(f'CarAPI en pause reseau ({max(1,int((state["carapi_retry_after"]-time.time())/60)+1)} min restantes) ; CarImages actif.',flush=True)
     if detector is None:detector=TrainingFilter()
     blocked=blocked_ids()
     hashes={r['sha256'] for r in state['records']}
@@ -279,6 +296,7 @@ def collect_round(budget=8):
         attempt_id=str(row['id'])
         is_carapi=row.get('provider')=='CarAPI/Wikidata'
         if saved>=budget or len(state['records'])>=MAX_PHOTOS:break
+        if is_carapi and not carapi_available(state):continue
         print(('CarAPI prioritaire : ' if is_carapi else 'CarImages secours : ')+row['group_id'],flush=True)
         try:
             before=stats.copy()
@@ -286,9 +304,18 @@ def collect_round(budget=8):
                 try:resolved=resolve_carapi(row)
                 except HTTPError as exc:
                     if exc.code in (429,503):raise
-                    stats['carapi_http_'+str(exc.code)]+=1;continue
+                    stats['carapi_http_'+str(exc.code)]+=1
+                    if exc.code>=500 or exc.code in (401,403,407,408):
+                        delay=pause_carapi(state)
+                        print('  CarAPI indisponible : '+provider_error_detail(exc)+f' ; pause {delay//60} min ; passage a CarImages.',flush=True)
+                    else:print('  CarAPI : '+provider_error_detail(exc),flush=True)
+                    continue
                 except (OSError,ValueError,RuntimeError) as exc:
-                    stats['carapi_unavailable']+=1;print('  CarAPI indisponible : '+type(exc).__name__,flush=True);continue
+                    stats['carapi_unavailable']+=1
+                    delay=pause_carapi(state)
+                    print('  CarAPI indisponible : '+provider_error_detail(exc)+f' ; pause {delay//60} min ; passage a CarImages.',flush=True)
+                    continue
+                resume_carapi(state)
                 if not resolved:
                     attempted.add(attempt_id);stats['carapi_no_photo']+=1;continue
                 row=resolved
@@ -334,7 +361,7 @@ def collect_round(budget=8):
     import torch
     if torch.cuda.is_available():torch.cuda.empty_cache()
     rows=valid_records(state)
-    save(AUTO/'collection-diagnostic.json',{'filter_version':TRAINING_FILTER_VERSION,'round':state['round'],'accepted':saved,'status':status,'reasons':dict(stats)})
+    save(AUTO/'collection-diagnostic.json',{'filter_version':TRAINING_FILTER_VERSION,'round':state['round'],'accepted':saved,'status':status,'carapi_retry_after':state.get('carapi_retry_after',0),'carapi_failures':state.get('carapi_failures',0),'reasons':dict(stats)})
     print('Motifs de rejet : '+json.dumps(dict(stats),ensure_ascii=False),flush=True)
     print(f'CARAPI / CARIMAGES | +{saved} photos (CarAPI {stats["accepted_carapi"]}, CarImages {stats["accepted_carimages"]}) | {len(rows)} utilisables | {len(attempted)} candidates examinees',flush=True)
     return status,rows
