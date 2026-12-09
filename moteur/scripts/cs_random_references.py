@@ -134,10 +134,11 @@ class TrainingFilter:
             ok,reason,confidence=r['decision']
             if ok and r.get('person_near_vehicle',r['person_detected']):ok=False;reason='person_near_vehicle'
             if ok and r['box'] is not None:
+                # Model initialization errors must not mark photos as bad.
+                if self.segmenter is None:
+                    from cs_vehicle_mask import VehicleMask
+                    self.segmenter=VehicleMask()
                 try:
-                    if self.segmenter is None:
-                        from cs_vehicle_mask import VehicleMask
-                        self.segmenter=VehicleMask()
                     image,quality=self.segmenter.cutout(path,r['box'])
                     quality['background_person_detected']=bool(r['person_detected'])
                     self.results[str(path)]=(image,quality)
