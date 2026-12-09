@@ -42,3 +42,8 @@ def real_tensors(exercise,device):
     inputs=torch.stack([reference(rgba(Path(r['target']),256)) for r in refs])[None].to(device)
     poses=torch.stack([pose_features(None,True) for r in refs])[None].to(device)
     return inputs,poses,rgba(Path(target['target'])).to(device),held
+
+def self_exercises(rows,split,seed,limit=8):
+    pool=[r for r in rows if r['split']==split]
+    random.Random(seed).shuffle(pool)
+    return [([r],r,False) for r in pool[:limit]]
