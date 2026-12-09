@@ -4,7 +4,7 @@ from collections import Counter
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'local'/'3drealcar'
-MESHES=('export_refined.obj','texture_output.obj','export.obj')
+MESHES=('export_refined.obj','textured_output.obj','texture_output.obj','export.obj')
 ARCHIVES=('.zip','.7z','.rar','.tar','.gz')
 def save(path,data):
     path.parent.mkdir(parents=True,exist_ok=True)
