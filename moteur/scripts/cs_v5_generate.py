@@ -8,7 +8,7 @@ from cs_v4_models import VIEWS20,INDICES,MeshV3,PRIMARY,pose_features,MAX_REFS
 from photo.network_v5 import VERSION,PhotoV5,all_views
 from photo.losses_v5 import view_quality
 from photo.data_v5 import rgba,reference
-from cs_v5_train import WEIGHTS,MODE,ready
+from cs_v5_train import WEIGHTS,MODE,METRICS_VERSION,ready
 from cs_v3_catalog import build,search,MANIFEST,normalize
 from cs_v4_train import ref_tensor
 from cs_dataset import load_manifest,safe_path,digest,image_tensor
@@ -166,7 +166,7 @@ def main():
             print('20 photos conservees ; validation Photo globale ou poids 3D insuffisants.',flush=True)
             return finish(3,'PHOTO_READY_MESH_REQUIRED')
         mesh_info=torch.load(folder/'mesh.pt',map_location='cpu',weights_only=True)
-        if mesh_info.get('photo_cycle')!=report['photo_cycle']:
+        if mesh_info.get('metrics_version')!=METRICS_VERSION or mesh_info.get('photo_cycle')!=report['photo_cycle']:
             print('3D suspendue : poids non adaptes a cette version Photo.',flush=True)
             return finish(3,'MESH_ADAPTATION_REQUIRED')
         del mesh_info
