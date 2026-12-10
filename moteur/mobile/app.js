@@ -15,12 +15,22 @@ function pct(x){return typeof x==='number'?fmt(x*100)+' %':'—'}
 async function status(){
     const s=await request('/api/status');snapshot=s;showWorkspace();
     const d=s.data||{},m=s.metrics||{};
-    $('connection').textContent=s.age===null?'Aucun suivi':s.age>180?'Suivi ancien':'PC accessible';
+    const workerKnown=s.programs?.available===true;
+    const stopped=workerKnown&&!s.programs.worker_lock&&!s.programs.busy;
+    $('connection').textContent=stopped?'Aucun traitement':s.age===null?'Aucun suivi':s.age>180?'Mesure ancienne':'PC accessible';
     $('cycle').textContent='Cycle '+(d.cycle??'—');
-    $('phase').textContent=(d.status||'—')+' · '+(d.phase||'—');
-    const progress=d.phase==='CYCLE_DONE'?100:(d.phase==='TRAINING'&&d.batches>0?Math.max(0,Math.min(100,Math.round(100*(d.batch||0)/d.batches))):null);
+    const phases={STARTUP:'Démarrage',CORPUS:'Collecte et préparation des références',INITIAL_TRAINING:'Initialisation',TRAINING:'Entraînement',VALIDATION:'Validation',CYCLE_DONE:'Cycle terminé',BETWEEN_CYCLES:'Pause entre cycles',FINISHED:'Terminé'};
+    const states={RUNNING:'En cours',WAITING:'En attente',STOPPED:'Arrêté',FAILED:'Erreur',COMPLETE:'Terminé',DISK_LOW:'Disque insuffisant'};
+    $('phase').textContent=stopped?'Aucun traitement détecté · dernières mesures conservées':(states[d.status]||d.status||'—')+' · '+(phases[d.phase]||d.phase||'—');
+    const progress=['CYCLE_DONE','BETWEEN_CYCLES'].includes(d.phase)?100:(d.phase==='TRAINING'&&d.batches>0?Math.max(0,Math.min(100,Math.round(100*(d.batch||0)/d.batches))):null);
     if(progress===null)$('progress').removeAttribute('value');else $('progress').value=progress;
-    $('progress-label').textContent=progress===null?'Progression indisponible pour cette phase':progress+' % du cycle affiché';
+    const retry=Math.max(0,(d.collection_retry_seconds||0)-(s.age||0));
+    const collectionReasons={RATE_LIMITED:'Limitation du fournisseur',OFFLINE:'Réseau indisponible',COLLECTION_ERROR:'Collecte reportée',EXHAUSTED:'Catalogue épuisé',CACHE_FULL:'Cache plein'};
+    let label=progress===null?'Progression indisponible pour cette phase':progress+' % du cycle affiché';
+    if(!stopped&&d.phase==='CORPUS')label=d.collection_candidates_total>0?'Collecte : '+(d.collection_candidates_done||0)+' / '+d.collection_candidates_total+' candidats · '+(d.collection_accepted||0)+' retenues':'Préparation du corpus local';
+    if(!stopped&&d.phase==='BETWEEN_CYCLES')label='Prochain cycle dans '+Math.max(0,(d.wait_seconds||0)-(s.age||0))+' s';
+    if(!stopped&&retry>0&&collectionReasons[d.collection_status])label+=' · '+collectionReasons[d.collection_status]+' : collecte dans ~'+Math.ceil(retry/60)+' min, apprentissage local maintenu';
+    $('progress-label').textContent=label;
     $('updated').textContent='Dernière mesure : '+(s.updated||'—')+' UTC'+(s.age===null?'':' · il y a '+Math.round(s.age/60)+' min');
     $('pause-state').textContent=s.pause_requested?'Pause demandée (après sauvegarde)':'Aucune pause demandée';$('pause-training').disabled=s.pause_requested;$('resume-training').disabled=!s.pause_requested;
     renderPrograms(s.programs||{});
