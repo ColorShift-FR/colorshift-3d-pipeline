@@ -22,6 +22,7 @@ async function status(){
     if(progress===null)$('progress').removeAttribute('value');else $('progress').value=progress;
     $('progress-label').textContent=progress===null?'Progression indisponible pour cette phase':progress+' % du cycle affiché';
     $('updated').textContent='Dernière mesure : '+(s.updated||'—')+' UTC'+(s.age===null?'':' · il y a '+Math.round(s.age/60)+' min');
+    $('pause-state').textContent=s.pause_requested?'Pause demandée (après sauvegarde)':'Aucune pause demandée';$('pause-training').disabled=s.pause_requested;$('resume-training').disabled=!s.pause_requested;
     $('mesh').textContent=d.photo_gate==='PASSED'?'Porte Photo franchie · vérifier le résultat 3D': 'En attente de validation Photo';
     $('open-2k').hidden=!s.has_2k;$('download-mesh').hidden=!s.has_mesh;
     $('metrics').replaceChildren();
@@ -64,6 +65,8 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>safe(async()=>{
     if(active==='references')await refs();else await status()
 }));
 $('login-form').onsubmit=e=>{e.preventDefault();safe(async()=>{await request('/api/login',{password:$('password').value});$('password').value='';await status();notice('Connexion établie')})};
+$('pause-training').onclick=()=>safe(async()=>{await request('/api/control',{action:'pause'});await status();notice('Pause demandée à la fin du cycle')});
+$('resume-training').onclick=()=>safe(async()=>{await request('/api/control',{action:'resume'});await status();notice('Reprise autorisée')});
 $('refresh-status').onclick=()=>safe(status);$('refresh-refs').onclick=()=>safe(refs);
 $('filter').onchange=()=>{mode=$('filter').value;offset=0;safe(refs)};
 $('prev-page').onclick=()=>{offset=Math.max(0,offset-20);safe(refs)};
