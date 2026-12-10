@@ -200,9 +200,10 @@ def cutout(path,box):
     return out,{'coverage':float(cover),'component_fraction':float(main.sum()/max(1,binary.sum()))}
 
 class TrainingFilter:
-    def __init__(self):
+    def __init__(self,device=None):
         from cs_cleanup_detector import VehicleDetector
-        self.detector=VehicleDetector();self.results={};self.segmenter=None
+        self.device=device
+        self.detector=VehicleDetector(device=device);self.results={};self.segmenter=None
     def inspect(self,paths):
         result=[]
         for path,r in zip(paths,self.detector.inspect_details(paths,training=True)):
@@ -212,7 +213,7 @@ class TrainingFilter:
                 # Model initialization errors must not mark photos as bad.
                 if self.segmenter is None:
                     from cs_vehicle_mask import VehicleMask
-                    self.segmenter=VehicleMask()
+                    self.segmenter=VehicleMask(device=self.device)
                 try:
                     image,quality=self.segmenter.cutout(path,r['box'])
                     quality['background_person_detected']=bool(r['person_detected'])
@@ -256,7 +257,7 @@ def migrate_filter(state):
     state['training_filter_version']=TRAINING_FILTER_VERSION
     return True
 
-def review_legacy_masks(state,detector,cache=CACHE,limit=12):
+def review_legacy_masks(state,detector,cache=CACHE,limit=12,should_stop=None):
     # Re-segment a bounded number of existing references locally. Preserve originals
     # and old masks; pending/failed masks are excluded from all training.
     candidates=[r for r in valid_records(state,cache,allow_legacy=True)
@@ -264,6 +265,7 @@ def review_legacy_masks(state,detector,cache=CACHE,limit=12):
                 and r.get('mask_review_version')!=TRAINING_FILTER_VERSION][:limit]
     by_id={r['id']:r for r in state['records']}
     for row in candidates:
+        if should_stop and should_stop():break
         source=Path(row['path']);record=by_id[row['id']]
         ok,reason,_=detector.inspect([source])[0]
         if ok:
@@ -279,7 +281,7 @@ def review_legacy_masks(state,detector,cache=CACHE,limit=12):
         save(STATE,state)
         print('  Ancienne reference : '+('masque ameliore' if ok else 'exclue : '+reason),flush=True)
 
-def collect_round(budget=8,max_seconds=None,progress=None):
+def collect_round(budget=8,max_seconds=None,progress=None,detector_factory=None,should_stop=None):
     started=time.monotonic()
     def notify(done=0,total=0,accepted=0):
         if progress is not None:progress(done,total,accepted)
@@ -297,10 +299,12 @@ def collect_round(budget=8,max_seconds=None,progress=None):
         save(STATE,state)
         print('Filtre apprentissage V7 : segmentation automobile ; anciennes references a revalider ; exclusions utilisateur conservees.',flush=True)
     if shutil.disk_usage(CACHE).free<MIN_FREE:return 'DISK_LOW',valid_records(state)
+    factory=detector_factory or TrainingFilter
     detector=None
+    if should_stop and should_stop():return 'LOCAL_REHEARSAL',valid_records(state)
     if any(r.get('weak_mask_quality',{}).get('mask_method')!=MASK_METHOD and r.get('mask_review_version')!=TRAINING_FILTER_VERSION for r in state['records']):
-        detector=TrainingFilter()
-        review_legacy_masks(state,detector)
+        detector=factory()
+        review_legacy_masks(state,detector,should_stop=should_stop)
     if time.time()<state.get('retry_after',0):return 'RATE_LIMITED',valid_records(state)
     if shutil.disk_usage(CACHE).free<MIN_FREE:return 'DISK_LOW',valid_records(state)
     if len(state['records'])>=MAX_PHOTOS:return 'CACHE_FULL',valid_records(state)
@@ -332,7 +336,7 @@ def collect_round(budget=8,max_seconds=None,progress=None):
     print(f'Modeles courants prioritaires : {sum(is_common(r["group_id"]) for r in candidates)}/{len(candidates)} candidates.',flush=True)
     if carapi_available(state):candidates=prioritize_carapi(candidates,attempted)
     else:print(f'Wikidata en pause reseau ({max(1,int((state["carapi_retry_after"]-time.time())/60)+1)} min restantes) ; CarImages actif.',flush=True)
-    if detector is None:detector=TrainingFilter()
+    if detector is None:detector=factory()
     blocked=blocked_ids()
     hashes={r['sha256'] for r in state['records']}
     seen=[r.get('quality',{}).get('dhash') for r in state['records']]
@@ -341,6 +345,7 @@ def collect_round(budget=8,max_seconds=None,progress=None):
     state['round']+=1
     processed=0
     for index,row in enumerate(candidates):
+        if should_stop and should_stop():break
         notify(processed,len(candidates),saved)
         if max_seconds is not None and index>0 and time.monotonic()-started>=max_seconds:
             status='TIME_BUDGET'
@@ -416,7 +421,7 @@ def collect_round(budget=8,max_seconds=None,progress=None):
     notify(processed,len(candidates),saved)
     del detector
     import torch
-    if torch.cuda.is_available():torch.cuda.empty_cache()
+    if detector_factory is None and torch.cuda.is_available():torch.cuda.empty_cache()
     rows=valid_records(state)
     save(AUTO/'collection-diagnostic.json',{'filter_version':TRAINING_FILTER_VERSION,'round':state['round'],'accepted':saved,'status':status,'carapi_retry_after':state.get('carapi_retry_after',0),'carapi_failures':state.get('carapi_failures',0),'reasons':dict(stats)})
     print('Motifs de rejet : '+json.dumps(dict(stats),ensure_ascii=False),flush=True)
