@@ -110,7 +110,7 @@ function groupCard(g){
     if(g.pending){const yes=node('button','Accepter le dossier','accept');yes.onclick=()=>safe(()=>acceptPending(g.group));card.append(yes)}
     const details=node('details');details.append(node('summary','Afficher toutes les photos du dossier'));
     for(const r of g.items)details.append(reference(r));
-    const choose=node('button','Utiliser pour les 20 vues','secondary');choose.onclick=()=>safe(async()=>{await selectPreview('group',g.group)});card.append(choose);
+    const choose=node('button','Utiliser pour les 9 vues','secondary');choose.onclick=()=>safe(async()=>{await selectPreview('group',g.group)});card.append(choose);
     card.append(details);return card
 }
 async function refs(){
@@ -144,7 +144,8 @@ async function selectPreview(mode,group){
 async function gallery(){
     await loadPreviewChoice();
     const g=await request('/api/gallery');gallerySnapshot=g;$('view-grid').replaceChildren();
-    $('gallery-state').textContent=g.views.length?'20 vues disponibles. Touchez une vue pour la sélectionner.':'Aucune galerie complète disponible.';
+    $('gallery-state').textContent=g.views.length?g.views.length+' vues disponibles'+(g.views.length===20?' (ancien aperçu)':'')+'. Touchez une vue pour la sélectionner.':'Aucune galerie complète disponible.';
+    $('view').max=g.views.length||9;if(Number($('view').value)>Number($('view').max))$('view').value=1;
     for(const v of g.views){const b=node('button',undefined,'view-card');const im=node('img');im.alt=v.label;im.src=v.image;im.loading='lazy';b.append(im,node('span',v.label));b.onclick=()=>{$('view').value=v.view;document.querySelectorAll('.view-card').forEach(n=>n.classList.toggle('selected',n===b));notice('Vue '+v.view+' sélectionnée')};$('view-grid').append(b)}
 }
 async function safe(fn){try{await fn()}catch(e){notice(e.message);if(signedIn)$('connection').textContent='Connexion à vérifier'}}
