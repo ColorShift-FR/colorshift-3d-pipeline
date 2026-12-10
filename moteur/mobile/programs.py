@@ -1,5 +1,5 @@
 """Authenticated mobile lifecycle operations. No arbitrary commands or force-kill."""
-import json, os, secrets, subprocess, threading, time
+import json, os, re, secrets, subprocess, threading, time
 from pathlib import Path
 
 ACTIONS={'stop','update','start','restart','update_restart'}
@@ -31,27 +31,36 @@ class Programs:
         self.log=self.local/'mobile'/'program.log'
         self.reload_server=reload_server
         self.mutex=threading.Lock()
+        self.state_path=self.local/'mobile'/'program-state.json'
+        old=read_dict(self.state_path)
         self.state={'busy':False,'action':None,'phase':'idle','message':'Aucune commande','updated':time.time()}
+        if old.get('phase') in ('done','error'):self.state.update({k:old[k] for k in self.state if k in old})
+        elif old.get('busy'):self.state.update(phase='error',message='Commande interrompue ; vérifier le traitement avant de recommencer.')
+        self.reload_pending=False
         self.child=None
     def worker(self):
         if not self.lock.exists():return None
         row=read_dict(self.lock)
         pid=row.get('pid')
         if type(pid) is not int or pid<=0:return {'mode':'unknown','pid':None}
-        return {'pid':pid,'mode':row.get('mode','unknown')}
+        token=row.get('run_id','')
+        return {'pid':pid,'mode':row.get('mode','unknown'),'run_id':token if isinstance(token,str) and re.fullmatch(r'[a-f0-9]{32}',token) else None}
     def status(self):
         with self.mutex:state=self.state.copy()
         worker=self.worker()
         state.update(worker_lock=worker is not None,worker_mode=worker['mode'] if worker else None,available=os.name=='nt')
         return state
     def set_state(self,**changes):
-        with self.mutex:self.state.update(**changes,updated=time.time())
+        with self.mutex:
+            self.state.update(**changes,updated=time.time())
+            write_dict(self.state_path,self.state)
     def submit(self,action):
         if not isinstance(action,str) or action not in ACTIONS:raise ValueError('Commande interdite')
         if os.name!='nt':raise ProgramError('Pilotage Windows uniquement')
         with self.mutex:
-            if self.state['busy']:raise ProgramError('Une commande est déjà en cours')
+            if self.state['busy'] or self.reload_pending:raise ProgramError('Une commande est déjà en cours')
             self.state=dict(busy=True,action=action,phase='queued',message='Commande reçue',updated=time.time())
+            write_dict(self.state_path,self.state)
             threading.Thread(target=self.run,args=(action,),daemon=True).start()
         return self.status()
     def stop(self):
@@ -59,8 +68,9 @@ class Programs:
         if worker is None:return
         if worker['mode']!='train' or not worker['pid']:
             raise ProgramError('Traitement non identifié ou autre que l’apprentissage : arrêt local requis.')
+        if not worker.get('run_id'):raise ProgramError('Ancien worker : installer cette version et relancer une fois depuis le PC.')
         self.set_state(phase='stopping',message='Arrêt demandé à la prochaine sauvegarde')
-        write_dict(self.stop_file,{'pid':worker['pid'],'requested':time.time()})
+        write_dict(self.stop_file,{'pid':worker['pid'],'run_id':worker['run_id'],'requested':time.time()})
         deadline=time.monotonic()+STOP_TIMEOUT
         while self.lock.exists():
             if self.worker()!=worker:raise ProgramError('Le traitement a changé : opération interrompue.')
@@ -106,7 +116,7 @@ class Programs:
             code=self.child.poll()
             if code is not None:raise ProgramError(f'Démarrage interrompu (code {code}). Voir le journal local.')
             worker=self.worker()
-            if worker and worker['mode']=='train' and worker['pid']:return
+            if worker and worker['mode']=='train' and worker['pid'] and worker.get('run_id'):return
             if worker:raise ProgramError('Un autre traitement a pris le verrou.')
             if time.monotonic()>=deadline:
                 raise ProgramError('Démarrage non confirmé ; vérifier le journal local. Aucun second démarrage automatique.')
@@ -124,9 +134,15 @@ class Programs:
                 self.update();updated=True
             if action in ('start','restart','update_restart'):self.start()
             messages={'stop':'Apprentissage arrêté','update':'Mise à jour terminée','start':'Apprentissage lancé (verrou confirmé)','restart':'Apprentissage relancé','update_restart':'Mise à jour terminée et apprentissage relancé'}
+            if updated and self.reload_server:
+                with self.mutex:self.reload_pending=True
             self.set_state(busy=False,phase='done',message=messages[action])
         except (ProgramError,OSError,subprocess.SubprocessError) as exc:
+            if updated and self.reload_server:
+                with self.mutex:self.reload_pending=True
             self.set_state(busy=False,phase='error',message=str(exc) if isinstance(exc,ProgramError) else 'Échec local : consulter le journal sur le PC.')
         finally:
             # Reloading the mobile server is a separate local operation.
-            if updated and self.reload_server:self.reload_server()
+            if updated and self.reload_server:
+                with self.mutex:self.reload_pending=True
+                self.reload_server()
