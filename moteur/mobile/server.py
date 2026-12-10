@@ -133,6 +133,27 @@ class Store:
                     sha256=r.get('sha256',''),updated=time.time())
         atomic_json(self.reviews/(ident+'.json'),record)
         return record
+    def preview_options(self):
+        groups={}
+        for ident,row in self.records().items():
+            group=row.get('group')
+            if not isinstance(group,str) or not group or len(group)>250:continue
+            if row.get('mask_review')=='REJECTED' or self.decision(ident).get('decision')=='rejected':continue
+            if not safe_file(self.cache,row.get('weak_mask')):continue
+            groups[group]=groups.get(group,0)+1
+        return [dict(group=g,count=n) for g,n in sorted(groups.items())]
+    def preview_selection(self):
+        request=read_json(self.local/'mobile'/'preview-choice.json',{})
+        result=read_json(self.local/'mobile'/'preview-result.json',{})
+        return {'request':request,'result':result,'pending':bool(request.get('id') and request.get('id')!=result.get('request_id'))}
+    def select_preview(self,mode,group=None):
+        if mode not in ('auto','next','group'):raise ValueError('Mode invalide')
+        if mode=='group':
+            if not isinstance(group,str) or group not in {v['group'] for v in self.preview_options()}:
+                raise ValueError('Véhicule indisponible')
+        request={'id':secrets.token_hex(16),'mode':mode,'group':group if mode=='group' else None}
+        atomic_json(self.local/'mobile'/'preview-choice.json',request)
+        return self.preview_selection()
     def preview_id(self):
         p=safe_file(self.preview,'index.html')
         return digest(p.read_bytes()) if p else None
@@ -225,6 +246,7 @@ class Handler(BaseHTTPRequestHandler):
                 state['programs']=programs.status() if programs else {'available':False}
                 return self.send_data(200,state)
             if path=='/api/gallery':return self.send_data(200,store.gallery())
+            if path=='/api/preview-choice':return self.send_data(200,{**store.preview_selection(),'options':store.preview_options()})
             if path=='/api/reference-groups':
                 q=parse_qs(url.query);offset=max(0,min(100000,int(q.get('offset',['0'])[0])))
                 mode=q.get('mode',['pending'])[0]
@@ -271,6 +293,7 @@ class Handler(BaseHTTPRequestHandler):
                 programs=getattr(self.server,'programs',None)
                 if programs is None:return self.error(503,'Pilotage indisponible')
                 return self.send_data(202,programs.submit(data.get('action')))
+            if self.path=='/api/preview-choice':return self.send_data(202,self.server.store.select_preview(data.get('mode'),data.get('group')))
             if self.path=='/api/control':return self.send_data(200,self.server.store.control(data.get('action')))
             if self.path=='/api/accept-pending':
                 if data.get('confirm') is not True:raise ValueError('Confirmation requise')
