@@ -43,7 +43,7 @@ async function status(){
     $('updated').textContent='Dernière mesure : '+(s.updated||'—')+' UTC'+(s.age===null?'':' · il y a '+Math.round(s.age/60)+' min');
     $('pause-state').textContent=s.pause_requested?'Pause demandée (après sauvegarde)':'Aucune pause demandée';$('pause-training').disabled=s.pause_requested;$('resume-training').disabled=!s.pause_requested;
     renderPrograms(s.programs||{});
-    $('mesh').textContent=d.photo_gate==='PASSED'?'Porte Photo franchie · vérifier le résultat 3D': 'En attente de validation Photo';
+    $('mesh').textContent=d.photo_gate==='PASSED'?'Porte Photo franchie · vérifier le résultat 3D':d.stage==='mesh'?'3D : apprentissage calibré indépendant · publication bloquée':'3D : apprentissage calibré à chaque cycle · publication bloquée';
     $('open-2k').hidden=!s.has_2k;$('download-mesh').hidden=!s.has_mesh;
     renderMetrics(s);
 }
@@ -118,12 +118,16 @@ function renderMetrics(s){
     min(hr,'Cibles 2K évaluées','hr_val_count',2,'count','Photographies natives 2K cachées avec un angle annoté, utilisées pour mesurer le raffinement.');
     min(hr,'Familles 2K évaluées','hr_val_groups',2,'count','Familles indépendantes évaluées en 2K.');
     row(hr,'Erreur de raffinement 2K',m.hr_loss,'number','Plus bas est préférable. Le modèle doit faire mieux que l’agrandissement sans apprentissage.',valid(m.hr_baseline)?'Interpolation seule : '+displayMetric(m.hr_baseline):'Comparaison à l’interpolation non mesurée',valid(m.hr_loss)&&valid(m.hr_baseline)?m.hr_loss<m.hr_baseline:null);
-    const extra=group('5. Autres contrôles avant la 3D','Critères complémentaires de la porte Photo.',true);
+    const geometry=group('5. Apprentissage 3D indépendant','La 3D apprend sur les formes fictives calibrées même lorsque les photos ne sont pas validées.');
+    const mesh=s.mesh_calibration||{};
+    row(geometry,'Exercices 3D cumulés',mesh.steps,'count','Huit exercices calibrés par cycle Photo non qualifié.');
+    row(geometry,'Recouvrement volumétrique fictif',mesh.validation_iou,'percent','Mesuré sur des formes procédurales réservées à la validation, pas sur les voitures réelles.');
+    const extra=group('6. Autres contrôles avant la 3D','Critères complémentaires de la porte Photo.',true);
     min(extra,'Familles réelles évaluées','heldout_groups',2,'count','Familles indépendantes de validation.');
     min(extra,'Diversité des vues','diversity',.05,'number','Différence moyenne entre perspectives comparées.');
     max(extra,'Distance perceptuelle LPIPS','lpips',.25,'number','Plus bas est préférable ; évaluateur externe facultatif mais nécessaire à cette porte.');
     min(extra,'Similarité DINO','dino',.75,'number','Plus haut est préférable ; mesure de similarité des caractéristiques visuelles.');
-    const corpus=group('6. Base de données','Volume du corpus et non qualité du réseau.',true);
+    const corpus=group('7. Base de données','Volume du corpus et non qualité du réseau.',true);
     row(corpus,'Paramètres du réseau Photo',m.parameters,'count','Nombre de coefficients neuronaux entraînables dans le modèle Photo.');
     row(corpus,'Références disponibles',d.weak_photos,'count','Photographies utilisables au dernier cycle.');
     row(corpus,'Modèles et générations',d.weak_models,'count','Groupes de véhicules représentés dans le corpus.');
