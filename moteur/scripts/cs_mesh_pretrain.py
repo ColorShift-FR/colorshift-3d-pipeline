@@ -1,4 +1,5 @@
 """Independent calibrated geometry practice, never a production checkpoint."""
+from pathlib import Path
 import torch
 import numpy as np
 from cs_models import VIEWS,mesh_loss
@@ -16,7 +17,7 @@ def calibrated_sample(root,row,device):
         raise ValueError('Invalid calibrated occupancy')
     return views,torch.from_numpy(vox.astype(np.float32))[None].to(device)
 
-def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=None,expert=False):
+def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=None,expert=False,teacher_rows=()):
     """Bounded training on true paired synthetic images/occupancy only.
     Keep a separate checkpoint; do not make a release or publish a GLB.
     """
@@ -25,14 +26,15 @@ def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=Non
     path=folder/'mesh9-calibrated.pt'
     model=MeshV3(view_count=9,expert=expert).to(device)
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4)
-    seen=0
+    seen=0;fine_steps=0;teacher_steps=0;fine_iou=None;fine_validation_step=0
     if path.is_file():
         c=torch.load(path,map_location='cpu',weights_only=True)
         if c.get('dataset')!=ds or c.get('version')!=version or c.get('stage')!='mesh_calibrated':
             raise ValueError('Incompatible calibrated checkpoint')
         model.load_compatible(c['weights'])
         restore_optim(model,opt,c.get('optimizer'))
-        seen=int(c.get('steps',0));del c
+        seen=int(c.get('steps',0));fine_steps=int(c.get('fine_steps',0));teacher_steps=int(c.get('teacher_steps',0))
+        fine_iou=c.get('fine_iou');fine_validation_step=int(c.get('fine_validation_step',0));del c
     else:
         # Seed the independent practice from existing compatible 3D weights.
         for name in ('mesh9-working.pt','mesh9.pt'):
@@ -54,6 +56,24 @@ def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=Non
         if not torch.isfinite(loss):raise ValueError('Nonfinite calibrated 3D loss')
         loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step()
         if progress:progress(k+1,count)
+    if expert:
+        from cs_mesh_curriculum import train_fine,validate_fine
+        from cs_teacher_cache import read_targets,target_path
+        from photo.data_v5 import rgba
+        native=folder/'mesh-rich-v1'
+        train_fine(model,opt,native,fine_steps,device);fine_steps+=1
+        available=[r for r in teacher_rows if r.get('split')=='train' and target_path(r) is not None and target_path(r).is_file()]
+        if available:
+            row=available[teacher_steps%len(available)];target=read_targets(row)
+            if target is not None:
+                image=rgba(Path(row['target']),256)[None].to(device)
+                features,depth=(v[None].to(device) for v in target)
+                opt.zero_grad(set_to_none=True)
+                teach=model.teacher_loss(image,features,depth,(image[:,3:4]+1)/2)
+                if torch.isfinite(teach):
+                    (.3*teach).backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step();teacher_steps+=1
+        if fine_iou is None or fine_steps%4==0:
+            model.eval();fine_iou=validate_fine(model,native,device);fine_validation_step=fine_steps
     model.eval();scores=[]
     with torch.no_grad():
         for row in val:
@@ -62,6 +82,8 @@ def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=Non
             scores.append(float((pred&truth).sum()/(pred|truth).sum().clamp_min(1)))
     iou=sum(scores)/len(scores)
     info=dict(version=version,dataset=ds,stage='mesh_calibrated',origin='COLORSHIFT_RANDOM_INIT',weights=clone(model),
-              optimizer=pack_optim(model,opt),cycle=cycle,steps=seen+count,validation_iou=iou)
+              optimizer=pack_optim(model,opt),cycle=cycle,steps=seen+count,validation_iou=iou,
+              fine_steps=fine_steps,teacher_steps=teacher_steps,fine_iou=fine_iou,fine_validation_step=fine_validation_step)
     atomic_torch(path,info)
-    return dict(steps=seen+count,validation_iou=iou,validation_count=len(scores),cycle=cycle,parameters=sum(p.numel() for p in model.parameters()))
+    return dict(steps=seen+count,validation_iou=iou,validation_count=len(scores),cycle=cycle,parameters=sum(p.numel() for p in model.parameters()),
+                fine_steps=fine_steps,teacher_steps=teacher_steps,fine_iou=fine_iou,fine_validation_step=fine_validation_step)
