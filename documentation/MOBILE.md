@@ -72,3 +72,7 @@ Dans **Références → Angles à renseigner**, ouvrir un dossier et choisir l'a
 ## Galerie à neuf vues
 
 L'onglet « 9 vues » présente huit orientations autour du véhicule et une vue verticale du dessus. L'ancien aperçu à vingt vues reste consultable jusqu'à la première publication du nouveau moteur ; il est signalé comme ancien. Les signalements restent liés à l'aperçu exact et sont limités au nombre de vues présentes. Les annotations historiques sont conservées et l'angle « Dessus » est ajouté.
+
+## Lire le suivi qualité (V9)
+
+Le suivi sépare la qualité des voitures réelles, les angles réels annotés, les tests géométriques sur véhicules fictifs, le raffinement 2K et les statistiques du corpus. Chaque mesure affiche sa définition, son seuil expérimental et son état (« objectif atteint », « à améliorer », « à mesurer »). Les seuils V9 sont indicatifs pour les rapports plus anciens. Le rapport du dernier candidat est distingué de la porte 3D du modèle retenu ; aucune moyenne ne représente un pourcentage global d'apprentissage. Les exercices 2K sont des mises à jour, pas des photos réussies. Les seuils et calculs de l'entraînement ne sont pas modifiés par cette présentation.
