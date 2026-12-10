@@ -29,6 +29,11 @@ class PhotoV5(nn.Module):
         self.top_embed=nn.Parameter(torch.zeros(32))
         self.geometry=SpatialVolume()
         self.geometry_mix=nn.Sequential(nn.Conv2d(64,64,3,padding=1),nn.GroupNorm(8,64),nn.SiLU(),nn.Conv2d(64,64,3,padding=1))
+        # Real images with unknown poses train an independent appearance head,
+        # not a randomly selected novel-view camera.
+        self.observed_head=nn.Sequential(nn.Conv2d(64,128,3,padding=1),nn.PixelShuffle(2),nn.SiLU(),
+            nn.Conv2d(32,96,3,padding=1),nn.PixelShuffle(2),nn.SiLU(),
+            nn.Conv2d(24,64,3,padding=1),nn.PixelShuffle(2),nn.SiLU(),nn.Conv2d(16,4,3,padding=1))
         self.keys=nn.Linear(64+6,64)
         self.query=nn.Sequential(nn.Linear(4,64),nn.SiLU(),nn.Linear(64,64))
         self.cond=nn.Sequential(nn.Linear(64+4,128),nn.SiLU(),nn.Linear(128,128))
@@ -38,6 +43,10 @@ class PhotoV5(nn.Module):
         self.up=nn.ModuleList([ConditionalBlock(64,48),ConditionalBlock(48,24),ConditionalBlock(24,16)])
         self.out=nn.Conv2d(16,4,3,padding=1)
         self.refine=nn.Sequential(nn.Conv2d(20,24,3,padding=1),nn.SiLU(),nn.Conv2d(24,4,3,padding=1))
+    def reconstruct_observed(self,images):
+        features=self.encoder(F.interpolate(images,size=(256,256),mode='bilinear',align_corners=False))
+        raw=self.observed_head(features);alpha=raw[:,3:4].sigmoid()
+        return torch.cat([raw[:,:3].sigmoid()*alpha,alpha],1)*2-1
     def classify_angle(self,images):
         if images.ndim!=4 or images.shape[1]!=3:raise ValueError('RGB images required')
         features=self.encoder(F.interpolate(images,size=(256,256),mode='bilinear',align_corners=False))
@@ -48,7 +57,8 @@ class PhotoV5(nn.Module):
         head_keys={k for k in self.state_dict() if k.startswith('angle_head.')}
         new_keys={k for k in self.state_dict() if k.startswith('top_')}
         geometry_keys={k for k in self.state_dict() if k.startswith(('geometry.','geometry_mix.'))}
-        allowed=[a|b for a in (set(),head_keys,new_keys,head_keys|new_keys) for b in (set(),geometry_keys)]
+        observed_keys={k for k in self.state_dict() if k.startswith('observed_head.')}
+        allowed=[a|b|c for a in (set(),head_keys,new_keys,head_keys|new_keys) for b in (set(),geometry_keys) for c in (set(),observed_keys)]
         if unexpected or set(missing) not in allowed:raise ValueError('Incompatible Photo V6 checkpoint')
         return bool(missing)
     def encode(self,refs,refposes):
