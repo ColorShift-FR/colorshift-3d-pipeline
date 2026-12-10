@@ -134,7 +134,7 @@ class PilotWorker(AuxWorker):
         try:
             save(PILOT,d)
             if self.rows:write_report(d,self.rows)
-        except OSError:pass
+        except (OSError,ValueError,TypeError,KeyError):pass
 
 def run():
     from cs_parallel_collection import acquire_writer_lock
