@@ -10,12 +10,14 @@ from photo.refine_2k import RefineStage,render_2k
 from photo.views9 import cameras9,reflect_pose
 from photo.spatial_volume import SpatialVolume
 from shared.expert import PhotoExpert
+from photo.appearance_transfer import AppearanceTransfer
 VERSION=6
 SIZE=256
 class PhotoV5(nn.Module):
     def __init__(self,expert=False):
         super().__init__()
         self.expert=PhotoExpert() if expert else None
+        self.appearance_transfer=AppearanceTransfer() if expert else None
         # Native 512 output from learned 128px features, not a 256px RGBA resize.
         self.native_head=nn.Sequential(nn.Conv2d(16,96,3,padding=1),nn.PixelShuffle(2),nn.GroupNorm(6,24),nn.SiLU(),nn.Conv2d(24,64,3,padding=1),nn.PixelShuffle(2),nn.GroupNorm(4,16),nn.SiLU(),nn.Conv2d(16,4,3,padding=1)) if expert else None
         self.teacher_heads=nn.ModuleDict({'features':nn.Conv2d(64,384,1),'depth':nn.Conv2d(64,1,1)}) if expert else None
@@ -67,7 +69,9 @@ class PhotoV5(nn.Module):
         n=features.shape[0]
         neutral=features.new_zeros((n,128))
         seed=features.new_zeros((n,32,8,8))
-        shared=self.decode_pixels(features+self.capacity_decoder(features),seed,neutral,resolution)
+        layout=features+self.capacity_decoder(features)
+        if self.appearance_transfer is not None:layout=layout+self.appearance_transfer(layout[:,None],features[:,None])[:,0]
+        shared=self.decode_pixels(layout,seed,neutral,resolution)
         raw_observed=F.interpolate(raw_observed,size=(resolution,resolution),mode='bilinear',align_corners=False)
         raw=.2*raw_observed+.8*shared;alpha=raw[:,3:4].sigmoid()
         return torch.cat([raw[:,:3].sigmoid()*alpha,alpha],1)*2-1
@@ -88,6 +92,8 @@ class PhotoV5(nn.Module):
         allowed=allowed+[a|expert_keys for a in allowed]
         native_keys={k for k in self.state_dict() if k.startswith('native_head.')}
         allowed=allowed+[a|native_keys for a in allowed]
+        transfer_keys={k for k in self.state_dict() if k.startswith('appearance_transfer.')}
+        allowed=allowed+[a|transfer_keys for a in allowed]
         if unexpected or set(missing) not in allowed:raise ValueError('Incompatible Photo V6 checkpoint')
         return bool(missing)
     def encode(self,refs,refposes):
@@ -125,6 +131,8 @@ class PhotoV5(nn.Module):
         # supply appearance, with stronger transfer only for nearby cameras.
         x=.30*x+.70*self.geometry_mix(projected)
         x=x+self.capacity_decoder(x)
+        if self.appearance_transfer is not None:
+            x=x+self.appearance_transfer(x.reshape(b,n,64,32,32),maps).flatten(0,1)
         raw=self.decode_pixels(x,seed,c,resolution)
         # A soft logit prior cannot permanently forbid a pixel where the
         # coarse volume missed a surface. Silhouette losses can repair it.
