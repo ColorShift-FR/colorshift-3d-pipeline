@@ -93,6 +93,13 @@ class Store:
         ident=secrets.token_hex(16)
         atomic_json(self.feedback/(ident+'.json'),dict(preview_id=preview_id,view=view,reason=reason,updated=time.time()))
         return {'saved':True}
+    def pause_requested(self):
+        return bool(read_json(self.local/'mobile'/'control.json',{}).get('pause_requested',False))
+    def control(self,action):
+        if action not in ('pause','resume'):raise ValueError('Action invalide')
+        state=dict(pause_requested=action=='pause',updated=time.time())
+        atomic_json(self.local/'mobile'/'control.json',state)
+        return state
     def status(self):
         s=read_json(self.local/'training-dashboard.json',{})
         report=read_json(self.local/'v6-2k-weights'/'report.json',{})
@@ -104,7 +111,7 @@ class Store:
                  'pose_accuracy','hr_2k_steps','hr_val_count','hr_loss','hr_baseline','lpips','dino','passed_fraction')
         return dict(data={k:d[k] for k in keys if k in d},metrics={k:m[k] for k in metrics if k in m},
                     updated=s.get('updated'),age=max(0,int(time.time()-(self.local/'training-dashboard.json').stat().st_mtime)) if (self.local/'training-dashboard.json').is_file() else None,
-                    photo_ready=bool(report.get('photo_ready')),preview_id=self.preview_id(),
+                    photo_ready=bool(report.get('photo_ready')),preview_id=self.preview_id(),pause_requested=self.pause_requested(),
                     has_2k=bool(safe_file(self.preview,'photo-2k.png')),has_mesh=bool(safe_file(self.preview,'brouillon.glb')))
 
 class Handler(BaseHTTPRequestHandler):
@@ -183,6 +190,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/logout':
                 self.server.session=secrets.token_urlsafe(32)
                 return self.send_data(200,{'ok':True},cookie='cs_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0')
+            if self.path=='/api/control':return self.send_data(200,self.server.store.control(data.get('action')))
             if self.path=='/api/review':return self.send_data(200,self.server.store.review(data.get('id'),data.get('decision'),data.get('reason')))
             if self.path=='/api/feedback':return self.send_data(200,self.server.store.report(data.get('view'),data.get('reason'),data.get('preview_id')))
             return self.error(404,'Action inconnue')
