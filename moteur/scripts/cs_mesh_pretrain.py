@@ -9,7 +9,7 @@ from model3d.network import MeshV3
 from cs_v4_train import clone
 from cs_optim_state import pack_optim,restore_optim
 from train_colorshift import atomic_torch
-from cs_turbo import AdaptiveBatch,Prefetch,env_int,move
+from cs_turbo import AdaptiveBatch,Prefetch,env_int,move,loader_settings
 import time
 
 def calibrated_sample(root,row,device):
@@ -28,7 +28,7 @@ def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=Non
     path=folder/'mesh9-calibrated.pt'
     model=MeshV3(view_count=9,expert=expert).to(device)
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4)
-    seen=0;fine_steps=0;teacher_steps=0;fine_iou=None;fine_validation_step=0
+    seen=0;fine_steps=0;teacher_steps=0;fine_iou=None;fine_validation_step=0;batch_hint=2;batch_successes=0
     if path.is_file():
         c=torch.load(path,map_location='cpu',weights_only=True)
         if c.get('dataset')!=ds or c.get('version')!=version or c.get('stage')!='mesh_calibrated':
@@ -36,7 +36,7 @@ def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=Non
         model.load_compatible(c['weights'])
         restore_optim(model,opt,c.get('optimizer'),allow_expansion=True)
         seen=int(c.get('steps',0));fine_steps=int(c.get('fine_steps',0));teacher_steps=int(c.get('teacher_steps',0))
-        fine_iou=c.get('fine_iou');fine_validation_step=int(c.get('fine_validation_step',0));del c
+        fine_iou=c.get('fine_iou');fine_validation_step=int(c.get('fine_validation_step',0));batch_hint=int(c.get('turbo_batch_hint',2));batch_successes=int(c.get('turbo_batch_successes',0));del c
     else:
         # Seed the independent practice from existing compatible 3D weights.
         for name in ('mesh9-working.pt','mesh9.pt'):
@@ -50,7 +50,9 @@ def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=Non
             del c
     model.train()
     count=min(budget,len(train))
-    turbo=AdaptiveBatch(device,max_batch=env_int('COLORSHIFT_MESH_BATCH',8,1,8),start=2)
+    turbo=AdaptiveBatch(device,max_batch=env_int('COLORSHIFT_MESH_BATCH',8,1,8),start=batch_hint)
+    turbo.successes=max(0,min(3,batch_successes))
+    workers,depth=loader_settings();depth=min(8,depth*2)
     tasks=[train[(seen+k)%len(train)] for k in range(count)]
     start=time.perf_counter();done=0
     def backward(part):
@@ -63,9 +65,9 @@ def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=Non
         if not torch.isfinite(loss):raise ValueError('Nonfinite calibrated 3D loss')
         loss.backward()
         return [float(v.detach()) for v in losses]
-    with Prefetch(tasks,lambda row:calibrated_sample(manifest.parent,row,'cpu'),workers=2,depth=8) as loader:
+    with Prefetch(tasks,lambda row:calibrated_sample(manifest.parent,row,'cpu'),workers=workers,depth=depth) as loader:
         while done<count:
-            n=min(turbo.limit(),count-done)
+            n=min(turbo.limit(),depth,count-done)
             turbo.run(loader.take(n),opt,backward,model.parameters());done+=n
             if progress:progress(done,count)
     if torch.device(device).type=='cuda':torch.cuda.synchronize()
@@ -98,7 +100,8 @@ def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=Non
     iou=sum(scores)/len(scores)
     info=dict(version=version,dataset=ds,stage='mesh_calibrated',origin='COLORSHIFT_RANDOM_INIT',weights=clone(model),
               optimizer=pack_optim(model,opt),cycle=cycle,steps=seen+count,validation_iou=iou,
-              fine_steps=fine_steps,teacher_steps=teacher_steps,fine_iou=fine_iou,fine_validation_step=fine_validation_step)
+              fine_steps=fine_steps,teacher_steps=teacher_steps,fine_iou=fine_iou,fine_validation_step=fine_validation_step,
+              turbo_batch_hint=turbo.size,turbo_batch_successes=turbo.successes)
     atomic_torch(path,info)
     return dict(steps=seen+count,validation_iou=iou,validation_count=len(scores),cycle=cycle,parameters=sum(p.numel() for p in model.parameters()),
                 fine_steps=fine_steps,teacher_steps=teacher_steps,fine_iou=fine_iou,fine_validation_step=fine_validation_step,
