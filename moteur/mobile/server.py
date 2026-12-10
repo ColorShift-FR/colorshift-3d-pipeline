@@ -91,6 +91,27 @@ class Store:
                 resolution=q.get('target_resolution',256),split=r.get('split',''),
                 mask_review=r.get('mask_review',''),decision=decision,reason=review.get('reason','')))
         return dict(total=len(rows),items=rows[offset:offset+limit],offset=offset)
+    def accept_pending(self,group=None):
+        if group is not None and (not isinstance(group,str) or not group or len(group)>250):
+            raise ValueError('Groupe invalide')
+        rows=self.records()
+        count=0
+        for ident,r in rows.items():
+            if group is not None and r.get('group')!=group:continue
+            if self.decision(ident).get('decision','pending')!='pending':continue
+            self.review(ident,'accepted','')
+            count+=1
+        return {'accepted':count}
+    def reference_groups(self,offset=0,limit=10,mode='pending'):
+        data=self.reference_list(0,100000,'all')['items']
+        groups={}
+        for row in data:groups.setdefault(row['group'],[]).append(row)
+        result=[]
+        for group,items in groups.items():
+            pending=sum(r['decision']=='pending' for r in items)
+            if mode!='all' and not any(r['decision']==mode for r in items):continue
+            result.append(dict(group=group,total=len(items),pending=pending,items=items))
+        return dict(total=len(result),items=result[offset:offset+limit],offset=offset)
     def thumbnail(self,ident,original=False):
         if not ID.fullmatch(ident):return None
         r=self.records().get(ident)
@@ -203,6 +224,11 @@ class Handler(BaseHTTPRequestHandler):
                 state['programs']=programs.status() if programs else {'available':False}
                 return self.send_data(200,state)
             if path=='/api/gallery':return self.send_data(200,store.gallery())
+            if path=='/api/reference-groups':
+                q=parse_qs(url.query);offset=max(0,min(100000,int(q.get('offset',['0'])[0])))
+                mode=q.get('mode',['pending'])[0]
+                if mode not in ('all','pending','accepted','rejected'):raise ValueError('Filtre invalide')
+                return self.send_data(200,store.reference_groups(offset,10,mode))
             if path=='/api/references':
                 q=parse_qs(url.query);offset=max(0,min(100000,int(q.get('offset',['0'])[0])))
                 mode=q.get('mode',['pending'])[0]
@@ -245,6 +271,9 @@ class Handler(BaseHTTPRequestHandler):
                 if programs is None:return self.error(503,'Pilotage indisponible')
                 return self.send_data(202,programs.submit(data.get('action')))
             if self.path=='/api/control':return self.send_data(200,self.server.store.control(data.get('action')))
+            if self.path=='/api/accept-pending':
+                if data.get('confirm') is not True:raise ValueError('Confirmation requise')
+                return self.send_data(200,self.server.store.accept_pending(data.get('group')))
             if self.path=='/api/review':return self.send_data(200,self.server.store.review(data.get('id'),data.get('decision'),data.get('reason')))
             if self.path=='/api/feedback':return self.send_data(200,self.server.store.report(data.get('view'),data.get('reason'),data.get('preview_id')))
             return self.error(404,'Action inconnue')
