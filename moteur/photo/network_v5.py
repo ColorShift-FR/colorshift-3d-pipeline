@@ -74,7 +74,8 @@ class PhotoV5(nn.Module):
         # The skip is camera-attention weighted; it is not a pasted input image.
         # Distant or unknown input cameras must not dominate the target's pixel layout.
         similarity=torch.einsum('bvc,brc->bvr',poses[:,:,:2],rp[:,:,:2])
-        nearby=(weights*rp[:,None,:,4]*((similarity+1)/2).clamp(0,1).pow(4)).sum(-1).flatten()[:,None,None,None]
+        elevation=torch.einsum('bvc,brc->bvr',poses[:,:,2:4],rp[:,:,2:4])
+        nearby=(weights*rp[:,None,:,4]*((similarity+1)/2).clamp(0,1).pow(4)*elevation.clamp(0,1).pow(4)).sum(-1).flatten()[:,None,None,None]
         spatial_weight=.35+.65*nearby
         x=x*spatial_weight+x.mean((-1,-2),keepdim=True)*(1-spatial_weight)
         low=F.avg_pool2d(x,2)
@@ -112,4 +113,18 @@ def iter_2k(model,refs,refposes):
     for i in range(20):
         pose=poses[i:i+1]
         base=model.decode(state,pose[None],256)[:,0]
+        yield i,render_2k(model,base,pose),base[0].float().cpu()
+
+@torch.no_grad()
+def all_views9(model,refs,refposes,chunk=2,resolution=256):
+    poses=cameras9(refs.device)[None].expand(len(refs),-1,-1)
+    return torch.cat([model(refs,poses[:,i:i+chunk],refposes,resolution) for i in range(0,9,chunk)],1)
+
+@torch.no_grad()
+def iter_2k9(model,refs,refposes):
+    if len(refs)!=1:raise ValueError('2K generation requires one vehicle at a time')
+    poses=cameras9(refs.device)
+    for i in range(9):
+        pose=poses[i:i+1]
+        base=model(refs,pose[None],refposes)[:,0]
         yield i,render_2k(model,base,pose),base[0].float().cpu()
