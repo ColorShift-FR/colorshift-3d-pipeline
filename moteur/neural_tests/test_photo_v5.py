@@ -55,11 +55,12 @@ class PhotoV5Tests(unittest.TestCase):
         m=dict(metrics_version=METRICS_VERSION,heldout_groups=2,heldout_loss=.2,
                passed_fraction=1.,intact_gallery_fraction=1.,diversity=.08,detail=.04,iou=.8,rgb_error=.1,
                texture_ratio=1.,lpips=.2,dino=.85,pose_count=6,pose_accuracy=.9,
+               observed_detail_error=.2,observed_detail_count=3,novel_detail_error=.35,
                real_angle_count=4,real_angle_groups=2,real_angle_accuracy=.8,
                gallery_iou=.8,top_iou=.75,gallery_order=.9,
                hr_2k_steps=30,joint_hr_2k_steps=25,hr_val_count=3,hr_val_groups=2,hr_loss=.1,hr_baseline=.2)
         self.assertTrue(ready(m))
-        for key,value in [('lpips',None),('dino',.5),('iou',.5),('texture_ratio',.1),('metrics_version',1),('pose_accuracy',.1),('gallery_order',.1),('intact_gallery_fraction',.5),('top_iou',.1),('real_angle_accuracy',.1),('real_angle_count',0),('hr_2k_steps',0),('joint_hr_2k_steps',0),('hr_loss',.3)]:
+        for key,value in [('lpips',None),('dino',.5),('iou',.5),('texture_ratio',.1),('observed_detail_error',.7),('observed_detail_count',0),('novel_detail_error',.8),('metrics_version',1),('pose_accuracy',.1),('gallery_order',.1),('intact_gallery_fraction',.5),('top_iou',.1),('real_angle_accuracy',.1),('real_angle_count',0),('hr_2k_steps',0),('joint_hr_2k_steps',0),('hr_loss',.3)]:
             self.assertFalse(ready({**m,key:value}))
     def test_two_references_for_heldout(self):
         rows=self.photo_rows(2,'validation')
