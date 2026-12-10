@@ -45,4 +45,25 @@ class OptimState(unittest.TestCase):
         same,opt=make()
         self.assertFalse(restore_optim(same,opt,payload))
         self.assertFalse(opt.state)
+    def test_photo_checkpoint_resume_and_legacy_start(self):
+        from cs_v5_train import checkpoint,load_photo
+        from photo.network_v5 import PhotoV5
+        torch.set_num_threads(2)
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'working.pt';m=PhotoV5();opt=torch.optim.AdamW(m.parameters(),lr=1e-4)
+            m.camera_seed(torch.ones(1,4)).square().mean().backward();opt.step()
+            checkpoint(p,m,'ds',332,{},optim=opt)
+            resume={}
+            same,cycle=load_photo(p,'ds','cpu',resume_state=resume)
+            new=torch.optim.AdamW(same.parameters(),lr=1e-4)
+            self.assertEqual(cycle,332)
+            self.assertTrue(restore_optim(same,new,resume['optimizer']))
+            self.assertTrue(torch.equal(m.camera_seed.weight,same.camera_seed.weight))
+            self.assertTrue(torch.equal(opt.state[m.camera_seed.weight]['exp_avg'],new.state[same.camera_seed.weight]['exp_avg']))
+            checkpoint(p,m,'ds',332,{})
+            resume={}
+            same,cycle=load_photo(p,'ds','cpu',resume_state=resume)
+            self.assertEqual(cycle,332)
+            self.assertFalse(restore_optim(same,torch.optim.AdamW(same.parameters(),lr=1e-4),resume.get('optimizer')))
+            self.assertTrue(torch.equal(m.camera_seed.weight,same.camera_seed.weight))
 if __name__=='__main__':unittest.main()
