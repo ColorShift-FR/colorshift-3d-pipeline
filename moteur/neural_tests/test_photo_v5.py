@@ -135,3 +135,19 @@ class PhotoV5Tests(unittest.TestCase):
         self.assertEqual(collection_retry_delay('COLLECTION_ERROR',{},100),600)
         self.assertEqual(collection_retry_delay('RATE_LIMITED',{'retry_after':1900},100),1801)
         self.assertEqual(collection_retry_delay('CACHE_FULL',{},100),1800)
+    def test_preview_choice_does_not_change_validation_set(self):
+        from cs_preview_choice import choose_preview
+        a=self.photo_rows(3,'validation')
+        b=[{**r,'group':'renault/clio'} for r in self.photo_rows(3,'train')]
+        val=exercises(a,'validation',42)
+        before=list(val)
+        ex,result=choose_preview(a+b,val,[],{'mode':'group','id':'request1','group':'renault/clio'},{},101)
+        self.assertEqual(ex[1]['group'],'renault/clio')
+        self.assertTrue(all(r['group']=='renault/clio' for r in ex[0]))
+        self.assertEqual(result['state'],'applied')
+        self.assertEqual(val,before)
+        ex2,result2=choose_preview(a+b,val,[],{'mode':'next','id':'request2'},result,102)
+        self.assertNotEqual(result2['group'],result['group'])
+        ex3,result3=choose_preview(a+b,val,[],{'mode':'next','id':'request2'},result2,103)
+        self.assertEqual(result3['group'],result2['group'])
+        self.assertEqual(choose_preview(a+b,val,[],{'mode':'group','id':'request3','group':'unknown'},result3,104)[1]['state'],'unavailable')
