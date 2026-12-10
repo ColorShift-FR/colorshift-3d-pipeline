@@ -32,7 +32,7 @@ BODY_HINTS={
 }
 BODY_HINTS={k:re.compile(v) for k,v in BODY_HINTS.items()}
 def body_hints(row):
-    title=normalized(row.get('title','')+' '+str(row.get('source_category','')))
+    title=normalized(str(row.get('title') or '')+' '+str(row.get('source_category') or ''))
     return frozenset(k for k,pattern in BODY_HINTS.items() if pattern.search(title))
 
 @lru_cache(maxsize=8192)
@@ -79,8 +79,9 @@ def coherent_references(target,pool,limit=5):
             if len(refs)>=limit:break
     return refs
 
-def coherent_groups(rows):
+def coherent_groups(rows,min_resolution=0):
     by={}
     for row in rows:by.setdefault(row['group'],[]).append(row)
     return {group for group,pool in by.items() if len(pool)>=3
-            and any(len(coherent_references(target,pool,2))>=2 for target in pool)}
+            and any(target.get('weak_mask_quality',{}).get('target_resolution',256)>=min_resolution
+                    and len(coherent_references(target,pool,2))>=2 for target in pool)}
