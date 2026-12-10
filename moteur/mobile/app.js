@@ -37,10 +37,80 @@ async function status(){
     renderPrograms(s.programs||{});
     $('mesh').textContent=d.photo_gate==='PASSED'?'Porte Photo franchie · vérifier le résultat 3D': 'En attente de validation Photo';
     $('open-2k').hidden=!s.has_2k;$('download-mesh').hidden=!s.has_mesh;
-    $('metrics').replaceChildren();
-    for(const [label,value] of [['Références',fmt(d.weak_photos)],['Modèles',fmt(d.weak_models)],['Exercices 2K',fmt(d.photo_hr_2k_steps??m.hr_2k_steps)],['Angles synthétiques',pct(m.pose_accuracy)],['Ordre des 9 vues (synth.)',pct(m.gallery_order)],['Silhouettes 9 vues (synth.)',pct(m.gallery_iou)],['Dessus (synth.)',pct(m.top_iou)],['Angles réels annotés (validation)',fmt(m.real_angle_count)],['Angles réels corrects',pct(m.real_angle_accuracy)],['Détail',fmt(m.detail)],['Textures',pct(m.texture_ratio)],['Perte 2K',fmt(m.hr_loss)],['Perte photo',fmt(m.heldout_loss)],['Validation',pct(m.passed_fraction)]]){
-        const el=node('div',undefined,'metric');el.append(node('span',label,'muted'),node('strong',value));$('metrics').append(el)
+    renderMetrics(s);
+}
+function displayMetric(value,format='number'){
+    if(typeof value!=='number'||!Number.isFinite(value))return 'Non mesuré';
+    return (format==='percent'?value*100:value).toLocaleString('fr-FR',{maximumFractionDigits:format==='percent'?1:format==='count'?0:4})+(format==='percent'?' %':'')
+}
+function renderMetrics(s){
+    const d=s.data||{},m=s.metrics||{},root=$('metrics');
+    const expanded=new Set([...root.querySelectorAll('details[open]')].map(e=>e.dataset.section));
+    root.replaceChildren();
+    // These are the experimental Photo V9 gates, not a percent-complete estimate.
+    const current=m.metrics_version===9;
+    const valid=v=>typeof v==='number'&&Number.isFinite(v);
+    function group(name,description,collapse=false){
+        const el=node(collapse?'details':'section',undefined,'metric-section');
+        el.dataset.section=name;
+        if(collapse){el.open=expanded.has(name);el.append(node('summary',name))}
+        else el.append(node('h2',name));
+        el.append(node('p',description,'muted'));root.append(el);return el
     }
+    function row(parent,label,value,format,description,target='',pass=null){
+        const el=node('div',undefined,'metric-row');
+        const head=node('div',undefined,'metric-heading');head.append(node('span',label),node('strong',displayMetric(value,format)));el.append(head);
+        if(target){
+            const measured=valid(value)&&pass!==null;
+            const state=!current?'Seuil V9 indicatif':!measured?'À mesurer':pass?'Objectif atteint':'À améliorer';
+            const line=node('div',undefined,'metric-target');
+            line.append(node('span',target),node('span',state,'metric-state '+(!current||!measured?'neutral':pass?'met':'unmet')));el.append(line)
+        }
+        el.append(node('p',description,'muted'));parent.append(el)
+    }
+    function min(parent,label,key,threshold,format,desc){
+        const v=m[key];row(parent,label,v,format,desc,'Objectif ≥ '+displayMetric(threshold,format),valid(v)?v>=threshold:null)
+    }
+    function max(parent,label,key,threshold,format,desc){
+        const v=m[key];row(parent,label,v,format,desc,'Objectif ≤ '+displayMetric(threshold,format),valid(v)?v<=threshold:null)
+    }
+    const overview=group('État de la qualité',s.report_cycle?'Mesures du candidat au cycle '+s.report_cycle+' · critères expérimentaux V'+(m.metrics_version??'—'):'Aucun rapport de validation disponible.');
+    overview.append(node('p',s.photo_ready?'Photo retenue : autorisation de la phase 3D':'Photo retenue : passage à la 3D bloqué','quality-headline'));
+    if(s.candidate_photo_ready===true||s.candidate_photo_ready===false)overview.append(node('p',s.candidate_photo_ready?'Dernier candidat : critères franchis.':'Dernier candidat : critères non franchis.','muted'));
+    if(!current)overview.append(node('p','Les seuils affichés sont ceux de V9 ; les anciennes mesures ne sont pas déclarées conformes.','muted'));
+    overview.append(node('p','Aucun score global d’apprentissage : chaque critère est indépendant. Une bonne géométrie fictive ne garantit pas une bonne photo réelle.','muted'));
+    const photo=group('1. Qualité des voitures réelles','Priorité : reconnaître fidèlement le véhicule, sans flou ni vues répétées.');
+    min(photo,'Galeries réelles conformes','passed_fraction',.8,'percent','Part des exercices dont la galerie entière passe les contrôles de netteté, cadrage et diversité.');
+    min(photo,'Netteté des détails','detail',.015,'number','Contraste des détails à l’intérieur de la carrosserie. Plus haut est préférable.');
+    const texture=m.texture_ratio;row(photo,'Fidélité des textures',texture,'percent','Rapport entre les détails de la sortie et de la référence sur leur zone commune. 100 % signifie une énergie de détail comparable, pas une photo parfaite.','Objectif : 50 à 200 %',valid(texture)?texture>=.5&&texture<=2:null);
+    max(photo,'Erreur photographique','heldout_loss',.85,'number','Erreur sur les références réelles cachées. Plus bas est préférable ; ce n’est pas un pourcentage.');
+    min(photo,'Silhouette réelle','iou',.7,'percent','Recouvrement entre la silhouette générée et la cible réelle.');
+    max(photo,'Erreur des couleurs','rgb_error',.18,'percent','Écart moyen des couleurs sur la zone commune.');
+    const real=group('2. Angles sur des voitures réelles','Mesure sur des photos cachées dont l’angle a été annoté.');
+    min(real,'Cibles annotées évaluées','real_angle_count',4,'count','Nombre de cibles de validation réellement comparées, pas le total des annotations.');
+    min(real,'Familles évaluées','real_angle_groups',2,'count','Familles de véhicules indépendantes dans la validation.');
+    min(real,'Angles réels corrects','real_angle_accuracy',.75,'percent','Part des cibles annotées dont la vue demandée ressemble davantage à la cible que toutes les vues éloignées comparées.');
+    if(!valid(m.real_angle_accuracy)){const b=node('button','Renseigner les angles','secondary');b.onclick=()=>{document.querySelector('[data-tab="references"]').click();$('filter').value='angles';$('filter').dispatchEvent(new Event('change'))};real.append(b)}
+    const geo=group('3. Géométrie sur des véhicules fictifs','Exercices procéduraux avec angles connus. Ce sont des tests de géométrie, pas du photoréalisme.');
+    min(geo,'Ordre des neuf vues','gallery_order',.8,'percent','Vérifie que les perspectives correspondent à leur ordre plutôt qu’à une permutation.');
+    min(geo,'Correspondance des silhouettes','gallery_iou',.65,'percent','Recouvrement moyen des silhouettes des neuf caméras.');
+    min(geo,'Vue du dessus','top_iou',.6,'percent','Recouvrement de la silhouette verticale.');
+    min(geo,'Angles calibrés','pose_accuracy',.8,'percent','Vérifie que deux angles connus ne sont pas intervertis.');
+    min(geo,'Comparaisons calibrées','pose_count',4,'count','Nombre de comparaisons utilisables.');
+    const hr=group('4. Résolution 2K','Le raffinement augmente les pixels et apprend les détails ; il ne corrige pas à lui seul une mauvaise perspective.');
+    min(hr,'Exercices 2K cumulés','hr_2k_steps',20,'count','Nombre de mises à jour du dernier étage 2048 px. Ce n’est pas un nombre de photos réussies.');
+    min(hr,'Cibles 2K évaluées','hr_val_count',2,'count','Photographies natives 2K cachées utilisées pour mesurer le raffinement.');
+    min(hr,'Familles 2K évaluées','hr_val_groups',2,'count','Familles indépendantes évaluées en 2K.');
+    row(hr,'Erreur de raffinement 2K',m.hr_loss,'number','Plus bas est préférable. Le modèle doit faire mieux que l’agrandissement sans apprentissage.',valid(m.hr_baseline)?'Interpolation seule : '+displayMetric(m.hr_baseline):'Comparaison à l’interpolation non mesurée',valid(m.hr_loss)&&valid(m.hr_baseline)?m.hr_loss<m.hr_baseline:null);
+    const extra=group('5. Autres contrôles avant la 3D','Critères complémentaires de la porte Photo.',true);
+    min(extra,'Familles réelles évaluées','heldout_groups',2,'count','Familles indépendantes de validation.');
+    min(extra,'Diversité des vues','diversity',.05,'number','Différence moyenne entre perspectives comparées.');
+    max(extra,'Distance perceptuelle LPIPS','lpips',.25,'number','Plus bas est préférable ; évaluateur externe facultatif mais nécessaire à cette porte.');
+    min(extra,'Similarité DINO','dino',.75,'number','Plus haut est préférable ; mesure de similarité des caractéristiques visuelles.');
+    const corpus=group('6. Base de données','Volume du corpus et non qualité du réseau.',true);
+    row(corpus,'Références disponibles',d.weak_photos,'count','Photographies utilisables au dernier cycle.');
+    row(corpus,'Modèles et générations',d.weak_models,'count','Groupes de véhicules représentés dans le corpus.');
+    row(corpus,'Photos de validation',d.weak_validation,'count','Références réservées à la validation.');
 }
 function renderPrograms(p){
     $('program-worker').textContent=!p.available?'Pilotage indisponible':p.worker_lock?'Verrou présent · '+(p.worker_mode||'inconnu'):'Aucun verrou de traitement';
