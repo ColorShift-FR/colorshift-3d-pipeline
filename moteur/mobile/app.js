@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let offset=0,mode='pending',snapshot=null,gallerySnapshot=null,active='dashboard',busy=false,signedIn=false;
+let offset=0,mode='pending',snapshot=null,gallerySnapshot=null,active='dashboard',busy=false,signedIn=false,programSubmitting=false;
 const notice=s=>{$('notice').textContent=s};
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function showLogin(){signedIn=false;$('workspace').hidden=true;$('login').hidden=false;$('connection').textContent='Connexion requise';$('ref-list').replaceChildren();snapshot=null;gallerySnapshot=null;$('view-grid').replaceChildren()}
@@ -23,6 +23,7 @@ async function status(){
     $('progress-label').textContent=progress===null?'Progression indisponible pour cette phase':progress+' % du cycle affiché';
     $('updated').textContent='Dernière mesure : '+(s.updated||'—')+' UTC'+(s.age===null?'':' · il y a '+Math.round(s.age/60)+' min');
     $('pause-state').textContent=s.pause_requested?'Pause demandée (après sauvegarde)':'Aucune pause demandée';$('pause-training').disabled=s.pause_requested;$('resume-training').disabled=!s.pause_requested;
+    renderPrograms(s.programs||{});
     $('mesh').textContent=d.photo_gate==='PASSED'?'Porte Photo franchie · vérifier le résultat 3D': 'En attente de validation Photo';
     $('open-2k').hidden=!s.has_2k;$('download-mesh').hidden=!s.has_mesh;
     $('metrics').replaceChildren();
@@ -30,6 +31,35 @@ async function status(){
         const el=node('div',undefined,'metric');el.append(node('span',label,'muted'),node('strong',value));$('metrics').append(el)
     }
 }
+function renderPrograms(p){
+    $('program-worker').textContent=!p.available?'Pilotage indisponible':p.worker_lock?'Verrou présent · '+(p.worker_mode||'inconnu'):'Aucun verrou de traitement';
+    $('program-status').textContent=p.message||'Aucune commande';
+    const blocked=!p.available||p.busy||programSubmitting;
+    document.querySelectorAll('[data-program]').forEach(b=>{
+        const a=b.dataset.program;
+        b.disabled=blocked||((a==='start'||a==='update')&&p.worker_lock)||(a==='stop'&&!p.worker_lock)||((a==='stop'||a==='restart'||a==='update_restart')&&p.worker_lock&&p.worker_mode!=='train');
+    });
+    if(p.busy||programSubmitting){$('pause-training').disabled=true;$('resume-training').disabled=true}
+    else if(snapshot){$('pause-training').disabled=snapshot.pause_requested||!p.worker_lock;$('resume-training').disabled=!snapshot.pause_requested||!p.worker_lock}
+}
+const confirmations={
+    start:'Démarrer l’apprentissage ColorShift ?',
+    stop:'Arrêter l’apprentissage après la sauvegarde du cycle en cours ?',
+    restart:'Arrêter après sauvegarde puis relancer l’apprentissage ?',
+    update:'Récupérer la dernière version de la branche main ?',
+    update_restart:'Arrêter après sauvegarde, mettre à jour depuis GitHub et relancer ?'
+};
+document.querySelectorAll('[data-program]').forEach(b=>b.onclick=()=>safe(async()=>{
+    const action=b.dataset.program;
+    if(programSubmitting||!confirm(confirmations[action]))return;
+    programSubmitting=true;renderPrograms(snapshot?.programs||{});
+    try{
+        const p=await request('/api/program',{action});
+        notice('Commande transmise. Le résultat apparaît dans Programmes Windows.');
+        if(snapshot)snapshot.programs=p;
+        renderPrograms(p);
+    }finally{programSubmitting=false;renderPrograms(snapshot?.programs||{})}
+}));
 const reasons=[['incomplete','Véhicule incomplet'],['wrong_model','Mauvais modèle'],['bad_mask','Mauvais détourage'],['blurry','Photo floue'],['multiple_vehicles','Plusieurs véhicules'],['other','Autre']];
 async function decision(id,value,reason,buttons){
     for(const b of buttons)b.disabled=true;
@@ -83,4 +113,4 @@ $('feedback-form').onsubmit=e=>{e.preventDefault();safe(async()=>{
 })};
 $('logout').onclick=()=>safe(async()=>{await request('/api/logout',{});showLogin();notice('Déconnecté')});
 safe(status);
-setInterval(()=>{if(signedIn&&!document.hidden&&active==='dashboard'&&!busy){busy=true;safe(status).finally(()=>{busy=false})}},10000);
+setInterval(()=>{if(signedIn&&!document.hidden&&active==='dashboard'&&!busy&&!programSubmitting){busy=true;safe(status).finally(()=>{busy=false})}},4000);
