@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 let offset=0,mode='pending',snapshot=null,gallerySnapshot=null,active='dashboard',busy=false,signedIn=false,programSubmitting=false;
-let previewOptions=[],previewPending=false,angleOptions=[];
+let previewOptions=[],previewPending=false,angleOptions=[],pilotPending=false;
 const notice=s=>{$('notice').textContent=s};
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function showLogin(){signedIn=false;$('workspace').hidden=true;$('login').hidden=false;$('connection').textContent='Connexion requise';$('ref-list').replaceChildren();snapshot=null;gallerySnapshot=null;$('view-grid').replaceChildren()}
@@ -239,7 +239,7 @@ async function refs(){
     const pilot=mode==='pilot';
     $('accept-all').hidden=pilot;$('prev-page').hidden=pilot;$('next-page').hidden=pilot;
     if(pilot){
-        const r=await request('/api/reference-pilot');
+        const r=await request('/api/reference-pilot');pilotPending=['NOT_STARTED','LOADING','ANALYSING'].includes(r.phase);
         const phase={NOT_STARTED:'À lancer avec le moteur',LOADING:'Chargement du professeur visuel',ANALYSING:'Analyse en cours',READY:'Test terminé · aucune décision appliquée',PAUSED:'Interrompu · reprise au prochain démarrage',NO_REFERENCES:'Aucune référence admissible',ERROR:'Test indisponible'};
         $('ref-count').textContent=(phase[r.phase]||r.phase)+' · '+r.items.length+' / '+(r.total||15)+' photos'+(r.error?' · '+r.error:'');
         $('ref-list').replaceChildren(node('p','Test de 15 références maximum. Les décisions et angles proposés sont des estimations. Rien ne sera appliqué à l’apprentissage sans accord.','muted'),...r.items.map((item,i)=>pilotCard(item,r.angle_options,i)));
@@ -306,6 +306,6 @@ $('logout').onclick=()=>safe(async()=>{await request('/api/logout',{});showLogin
 safe(status);
 setInterval(()=>{if(signedIn&&!document.hidden&&!busy&&!programSubmitting){
     if(active==='dashboard'){busy=true;safe(status).finally(()=>{busy=false})}
-    else if(active==='references'&&mode==='pilot'&&$('ref-list').children.length<=1){busy=true;safe(refs).finally(()=>{busy=false})}
+    else if(active==='references'&&mode==='pilot'&&pilotPending){busy=true;safe(refs).finally(()=>{busy=false})}
     else if(active==='gallery'&&previewPending){busy=true;safe(async()=>{await loadPreviewChoice();if(!previewPending){await status();await gallery()}}).finally(()=>{busy=false})}
 }},4000);
