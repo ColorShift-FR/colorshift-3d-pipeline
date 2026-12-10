@@ -239,3 +239,34 @@ class PhotoV5Tests(unittest.TestCase):
         self.assertTrue(new.load_compatible(old))
         self.assertTrue(torch.equal(m.camera_seed.weight,new.camera_seed.weight))
         self.assertTrue(torch.equal(m.hr_steps,new.hr_steps))
+    def test_dark_and_light_cars_not_grouped(self):
+        from cs_reference_identity import compatible
+        silver=self.photo_rows(2,color=(195,195,195,255))
+        black=self.photo_rows(2,color=(48,48,48,255))
+        self.assertTrue(compatible(silver[0],silver[1]))
+        self.assertFalse(compatible(silver[0],black[0]))
+    def test_unknown_real_image_does_not_train_camera_decoder(self):
+        from cs_v5_train import real_loss
+        from cs_angle_labels import weak_angle,training_label
+        torch.set_num_threads(2)
+        row=self.photo_rows(1,title='BMW 320i')[0]
+        self.assertIsNone(training_label(row))
+        self.assertEqual(weak_angle({'title':'BMW - vue de face'}),0)
+        self.assertIsNone(weak_angle({'title':'BMW front view three quarter'}))
+        self.assertIsNone(weak_angle({'title':'BMW side view'}))
+        self.assertIsNone(weak_angle({'title':'BMW top view'}))
+        model=PhotoV5()
+        loss,_,_,_,metrics=real_loss(model,([row],row,False),'cpu',rng=random.Random(1))
+        self.assertTrue(metrics['unposed']);self.assertEqual(metrics['hr_level'],0)
+        loss.backward()
+        self.assertGreater(float(model.observed_head[-1].weight.grad.abs().sum()),0)
+        self.assertGreater(float(model.encoder[0].weight.grad.abs().sum()),0)
+        self.assertIsNone(model.camera_seed.weight.grad)
+        self.assertIsNone(model.geometry.seed.weight.grad)
+        self.assertIsNone(model.hr_stages[0].net[0].weight.grad)
+    def test_observed_head_legacy_migration(self):
+        model=PhotoV5()
+        old={k:v for k,v in model.state_dict().items() if not k.startswith('observed_head.')}
+        fresh=PhotoV5()
+        self.assertTrue(fresh.load_compatible(old))
+        self.assertTrue(torch.equal(fresh.hr_steps,model.hr_steps))
