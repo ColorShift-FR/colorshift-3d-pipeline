@@ -6,6 +6,9 @@ Set-Location -LiteralPath $Repo
 $Local=Join-Path $Repo 'local'
 $Py=Join-Path $Repo '.venv\Scripts\python.exe'
 New-Item -ItemType Directory -Force -Path $Local | Out-Null
+$OperationGuard=$null
+try{
+try{$OperationGuard=[IO.File]::Open((Join-Path $Local 'operation.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}catch{Write-Host 'Une autre operation ColorShift est active. Aucun changement.';exit 3}
 if(Test-Path (Join-Path $Local 'worker.json')){Write-Host 'Arreter ColorShift avant une mise a jour : moteur/outils/ARRETER.bat.';exit 3}
 . (Join-Path $Root 'scripts\layout.ps1')
 try{Initialize-CSLayout $Root}catch{Write-Host ('Rangement interrompu : '+$_.Exception.Message);exit 2}
@@ -54,6 +57,7 @@ if($LASTEXITCODE -ne 0){
 . (Join-Path $Root 'scripts\layout.ps1')
 try{Initialize-CSLayout $Root}catch{Write-Host ('Rangement interrompu : '+$_.Exception.Message);exit 2}
 if($Action -eq 'update'){exit 0}
+}finally{if($OperationGuard){$OperationGuard.Dispose()}}
 # New process loads the UPDATED implementation, never the old in-memory script.
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root 'scripts\windows.ps1') -Action $Action
 exit $LASTEXITCODE
