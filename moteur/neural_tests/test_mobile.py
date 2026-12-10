@@ -1,0 +1,84 @@
+import base64,http.client,io,json,sys,tempfile,threading,unittest
+from pathlib import Path
+from unittest.mock import patch
+from PIL import Image
+ENGINE=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ENGINE))
+sys.path.insert(0,str(ENGINE/'scripts'))
+from mobile.server import Handler,Store,atomic_json,safe_file
+from http.server import ThreadingHTTPServer
+
+class MobileTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.local=Path(self.tmp.name)/'local';self.store=Store(self.local)
+        self.store.cache.mkdir(parents=True)
+        im=Image.new('RGBA',(12,12),'red')
+        im.save(self.store.cache/'sample.png')
+        atomic_json(self.local/'v4-auto'/'collection.json',{'records':[{
+            'id':'commons-123','file':'sample.png','weak_mask':'sample.png','group':'renault/clio','sha256':'a'*64}]})
+        self.store.preview.mkdir(parents=True)
+        b=io.BytesIO();im.save(b,format='PNG');self.png=b.getvalue()
+        uri='data:image/png;base64,'+base64.b64encode(self.png).decode()
+        self.html=''.join(f'<figure><img src="{uri}"><figcaption>{i:02d} · az 0° / él 0°</figcaption></figure>' for i in range(1,21))
+        (self.store.preview/'index.html').write_text(self.html,encoding='utf-8')
+        self.http=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+        self.http.store=self.store;self.http.password='test-secret';self.http.session='test-session'
+        self.thread=threading.Thread(target=self.http.serve_forever,daemon=True);self.thread.start()
+        self.host='pc.example.ts.net:8443'
+    def tearDown(self):
+        self.http.shutdown();self.http.server_close();self.thread.join();self.tmp.cleanup()
+    def req(self,path,data=None,cookie=None,origin=None,host=None):
+        headers={'Host':host or self.host}
+        if cookie:headers['Cookie']=cookie
+        body=None
+        if data is not None:
+            body=json.dumps(data).encode();headers.update({'Content-Type':'application/json','Origin':origin or 'https://'+self.host,'X-CS-Request':'1'})
+        conn=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+        try:
+            conn.request('POST' if data is not None else 'GET',path,body,headers)
+            res=conn.getresponse();return res.status,dict(res.getheaders()),res.read()
+        finally:conn.close()
+    def login(self):
+        code,headers,_=self.req('/api/login',{'password':'test-secret'})
+        self.assertEqual(code,200);self.assertIn('Secure',headers['Set-Cookie'])
+        return headers['Set-Cookie'].split(';')[0]
+    def test_authentication_and_origin(self):
+        self.assertEqual(self.req('/api/status')[0],401)
+        self.assertEqual(self.req('/preview/index.html')[0],401)
+        self.assertEqual(self.req('/api/login',{'password':'test-secret'},origin='https://evil.example')[0],403)
+        self.assertEqual(self.req('/',host='evil.example')[0],403)
+        self.assertEqual(self.req('/api/login',{'password':'wrong'})[0],401)
+        cookie=self.login()
+        self.assertEqual(self.req('/api/status',cookie=cookie)[0],200)
+        self.assertEqual(self.req('/api/thumb/commons-123',cookie=cookie)[0],200)
+        self.assertEqual(self.req('/api/thumb/../../sample.png',cookie=cookie)[0],404)
+        self.assertEqual(self.req('/api/control',{'action':'shell'},cookie=cookie)[0],400)
+        self.assertEqual(self.req('/api/logout',{},cookie=cookie)[0],200)
+        self.assertEqual(self.req('/api/status',cookie=cookie)[0],401)
+    def test_reviews_and_pause(self):
+        cookie=self.login()
+        self.assertEqual(self.req('/api/review',{'id':'commons-123','decision':'rejected','reason':'incomplete'},cookie=cookie)[0],200)
+        self.assertEqual(self.store.reference_list(mode='pending')['total'],0)
+        self.assertEqual(self.store.reference_list(mode='rejected')['total'],1)
+        from cs_random_references import blocked_ids
+        with patch('cs_random_references.ROOT',self.local.parent),patch('cs_random_references.AUTO',self.local/'v4-auto'),patch('cs_random_references.CONFIG',self.local/'absent.json'),patch('cs_random_references.old_ids',return_value=set()),patch('cs_random_references.default_library',return_value=self.local/'absent'):
+            self.assertIn('commons-123',blocked_ids())
+            self.store.review('commons-123','pending','')
+            self.assertNotIn('commons-123',blocked_ids())
+        self.assertEqual(self.req('/api/control',{'action':'pause'},cookie=cookie)[0],200)
+        self.assertTrue(self.store.pause_requested())
+        self.assertEqual(self.req('/api/control',{'action':'resume'},cookie=cookie)[0],200)
+        self.assertFalse(self.store.pause_requested())
+        self.assertTrue((self.store.cache/'sample.png').is_file())
+    def test_gallery_and_feedback_bound_to_snapshot(self):
+        cookie=self.login()
+        code,_,data=self.req('/api/gallery',cookie=cookie);self.assertEqual(code,200)
+        g=json.loads(data);self.assertEqual(len(g['views']),20)
+        payload=dict(view=3,reason='missing_details',preview_id=g['preview_id'])
+        self.assertEqual(self.req('/api/feedback',payload,cookie=cookie)[0],200)
+        self.assertEqual(len(list(self.store.feedback.glob('*.json'))),1)
+        self.assertEqual(next(self.store.feedback.glob('*.png')).read_bytes(),self.png)
+        (self.store.preview/'index.html').write_text(self.html+'changed',encoding='utf-8')
+        self.assertEqual(self.req('/api/feedback',payload,cookie=cookie)[0],400)
+        self.assertIsNone(safe_file(self.store.preview,'../training-dashboard.json'))
