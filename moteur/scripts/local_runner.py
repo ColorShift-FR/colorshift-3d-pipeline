@@ -15,7 +15,8 @@ def main():
     if a.mode=='catalog':a.mode='generation'
     lock=LOCAL/'worker.json'
     # Exclusive creation prevents concurrent launch. A stale lock is handled by the Windows stop script.
-    run_id=secrets.token_hex(16)
+    proposed=os.environ.pop('CS_MOBILE_LAUNCH_ID','')
+    run_id=proposed if len(proposed)==32 and all(c in '0123456789abcdef' for c in proposed) else secrets.token_hex(16)
     try:
         with lock.open('x',encoding='utf-8') as f: json.dump({'pid':os.getpid(),'script':str(Path(__file__).resolve()),'mode':a.mode,'run_id':run_id},f)
     except FileExistsError: print('Existing worker lock. Use outils/ARRETER.bat before restarting.');return 3
