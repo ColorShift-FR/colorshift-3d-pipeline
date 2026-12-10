@@ -19,6 +19,7 @@ from photo.perceptual_v5 import load_perceptual
 from photo.data_v5 import rgba,reference,exercises,real_tensors,self_exercises
 from train_colorshift import atomic_torch
 from cs_optim_state import pack_optim,restore_optim
+from cs_mesh_pretrain import practice as practice_mesh
 from cs_reference_download import save
 from cs_training_dashboard import update as dashboard_update
 from cs_parallel_collection import Collector,STATUS as COLLECTION_STATUS
@@ -439,6 +440,14 @@ def main():
             # views to geometry, including the diagnostic gallery.
             mesh=None
             retained_metrics=metrics if accepted else previous
+            # Train on paired geometry even when generated photos are unqualified.
+            # Keep this checkpoint separate from the production pipeline.
+            calibrated_mesh=None
+            if not ready(retained_metrics):
+                dashboard(sync=False,stage='mesh',focus='both',phase='TRAINING',batch=0,batches=8)
+                calibrated_mesh=practice_mesh(manifest,prior,WEIGHTS,ds,device,cycle,VERSION,budget=8,
+                    progress=lambda i,n:dashboard(sync=False,stage='mesh',batch=i,batches=n))
+                print(f"3D calibree independante : {calibrated_mesh['steps']} exercices ; IoU fictive {calibrated_mesh['validation_iou']:.1%}.",flush=True)
             # Continue adapting the retained Photo checkpoint even if a later candidate is rejected.
             retained=model if accepted else None
             if ready(retained_metrics):
@@ -449,6 +458,15 @@ def main():
                 mesh_work=WEIGHTS/'mesh9-working.pt'
                 resume=mesh_work if mesh_work.is_file() else mesh_path
                 mesh_optimizers={}
+                if not resume.is_file():
+                    # Warm start from independently trained geometry, never promote it directly.
+                    practice_path=WEIGHTS/'mesh9-calibrated.pt'
+                    if practice_path.is_file():
+                        warm=torch.load(practice_path,map_location='cpu',weights_only=True)
+                        if warm.get('dataset')==ds and warm.get('version')==VERSION and warm.get('stage')=='mesh_calibrated':
+                            mesh.load_state_dict(warm['weights'])
+                            mesh_optimizers={'calibrated':warm.get('optimizer')}
+                        del warm
                 if resume.is_file():
                     c=torch.load(resume,map_location='cpu',weights_only=True)
                     if c.get('dataset')==ds:
@@ -490,6 +508,7 @@ def main():
                     # photo cycle must not be presented as its matching reconstruction.
                     mesh=None
                 del retained
+            if calibrated_mesh is not None:save(WEIGHTS/'mesh-calibrated-report.json',calibrated_mesh)
             save(WEIGHTS/'report.json',dict(version=VERSION,cycle=cycle,metrics=metrics,accepted=accepted,photo_ready=ready(retained_metrics),candidate_photo_ready=ready(metrics),qualified=False))
             choice_path=ROOT/'local'/'mobile'/'preview-choice.json'
             result_path=ROOT/'local'/'mobile'/'preview-result.json'
