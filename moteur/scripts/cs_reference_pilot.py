@@ -137,7 +137,7 @@ def run():
         try:sys.stdin.buffer.read(1)
         finally:stop.set()
     threading.Thread(target=monitor,daemon=True).start()
-    state=read_pilot();by_id={}
+    state=read_pilot();state.setdefault('items',[]);by_id={}
     def publish(phase,error=None):
         state.update(schema=1,model=MODEL,revision=REVISION,phase=phase,updated=time.time(),error=error)
         save(PILOT,state)
