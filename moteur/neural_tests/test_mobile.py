@@ -82,3 +82,17 @@ class MobileTests(unittest.TestCase):
         (self.store.preview/'index.html').write_text(self.html+'changed',encoding='utf-8')
         self.assertEqual(self.req('/api/feedback',payload,cookie=cookie)[0],400)
         self.assertIsNone(safe_file(self.store.preview,'../training-dashboard.json'))
+    def test_program_endpoint_requires_auth_and_restricts_actions(self):
+        from mobile.programs import Programs
+        from unittest.mock import Mock
+        programs=Programs(self.local.parent,self.local)
+        self.http.programs=programs
+        self.assertEqual(self.req('/api/program',{'action':'start'})[0],401)
+        cookie=self.login()
+        self.assertEqual(self.req('/api/program',{'action':'shell'},cookie=cookie)[0],400)
+        self.assertEqual(self.req('/api/program',{'action':'start'},cookie=cookie,origin='https://evil.example')[0],403)
+        with patch.object(programs,'submit',return_value={'busy':True,'phase':'queued'}) as submit:
+            code,_,body=self.req('/api/program',{'action':'update_restart'},cookie=cookie)
+            self.assertEqual(code,202)
+            submit.assert_called_once_with('update_restart')
+            self.assertTrue(json.loads(body)['busy'])
