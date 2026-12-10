@@ -1,5 +1,6 @@
 """Read local reference cutouts and build genuinely excluded target exercises."""
-import random
+import random,math,json
+from functools import lru_cache
 from collections import defaultdict
 from pathlib import Path
 import numpy as np
@@ -25,6 +26,41 @@ def ref_file(path):
         bg=Image.new('RGBA',im.size,(127,127,127,255));bg.alpha_composite(im)
         im=ImageOps.pad(bg.convert('RGB'),(256,256),method=Image.Resampling.LANCZOS,color=(127,127,127))
         return torch.from_numpy(np.array(im,dtype=np.float32).transpose(2,0,1).copy()/127.5-1)
+@lru_cache(maxsize=8192)
+def _detail_hint(path,sha):
+    # A small, cached foreground contrast measurement. Not a calibrated
+    # blur classifier: smooth paint is not grounds for rejecting a photo.
+    try:
+        with Image.open(path) as im:
+            a=np.asarray(im.convert('RGBA').resize((192,192),Image.Resampling.LANCZOS),dtype=np.float32)/255
+        rgb=a[:,:,:3].mean(-1);m=a[:,:,3]>.95
+        dx=np.abs(np.diff(rgb,axis=1))[m[:,1:]&m[:,:-1]]
+        dy=np.abs(np.diff(rgb,axis=0))[m[1:,:]&m[:-1,:]]
+        if not len(dx) or not len(dy):return 1.
+        return .8+.5*min(1.,float((dx.mean()+dy.mean())/.10))
+    except (OSError,ValueError):return 1.
+
+def quality_weight(row,review_root=None):
+    q=row.get('weak_mask_quality',{})
+    resolution=q.get('target_resolution',256)
+    w=1.+.25*max(0,min(3,math.log2(max(256,resolution)/256)))
+    w*=.75+.25*max(0,min(1,q.get('component_fraction',1.)))
+    if row.get('target') and row.get('weak_mask_sha256'):
+        w*=_detail_hint(str(row['target']),row['weak_mask_sha256'])
+    if review_root is not None:
+        try:
+            # Identifier and digest must match; never use the experimental pilot.
+            from cs_angle_labels import ID
+            if ID.fullmatch(row['id']):
+                d=json.loads((Path(review_root)/(row['id']+'.json')).read_text(encoding='utf-8'))
+                if d.get('id')==row['id'] and d.get('sha256')==row.get('sha256') and d.get('decision')=='accepted':w*=1.5
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):pass
+    return w
+
+def quality_order(pool,rng,review_root=None):
+    # Weighted sampling without replacement preserves coverage and diversity.
+    return sorted(pool,key=lambda row:-math.log(max(1e-12,rng.random()))/quality_weight(row,review_root))
+
 def preferred_order(items,group):
     # Keep diversity even when the corpus already contains many rare cars.
     ordinary=[x for x in items if is_common(group(x))]
@@ -67,11 +103,14 @@ def real_tensors(exercise,device,weak_poses=False):
     poses=torch.stack([pose_features(ref_angle(r),True) for r in refs])[None].to(device)
     return inputs,poses,rgba(Path(target['target'])),held
 
-def self_exercises(rows,split,seed,limit=8,rotate=False):
+def self_exercises(rows,split,seed,limit=8,rotate=False,review_root=None):
     known=lambda r:valid_index(training_label(r)) if split=='train' else angle(r) is not None
     pool=[r for r in rows if r['split']==split]
-    random.Random(seed).shuffle(pool)
+    rng=random.Random(seed);rng.shuffle(pool)
     if rotate:
+        if split=='train' and review_root is not None:
+            # Bound image inspection per cycle; every candidate remains eligible.
+            pool=quality_order(pool[:max(limit*4,limit)],rng,review_root)
         # Sample across the entire corpus, not only the highest-resolution tier.
         # Reserve half the slots for native HR and half for a shuffled broad pool.
         hr=preferred_order([r for r in pool if r.get('weak_mask_quality',{}).get('target_resolution',256)>=512],lambda r:r['group'])
