@@ -60,3 +60,7 @@ Les tests couvrent les routes privées, les refus de requêtes externes, les exc
 ## Mise à niveau depuis Mobile V1
 
 Une dernière mise à jour manuelle est requise : arrêter l'ancien worker après sauvegarde, fermer l'ancienne console MOBILE, lancer MISE_A_JOUR.bat, puis relancer MOBILE.bat et ENTRAINER.bat (ou utiliser le nouveau bouton Démarrer). Les workers et serveurs déjà en mémoire ne reçoivent pas les nouveaux mécanismes avant leur redémarrage. L'adresse Tailscale ne change pas. Le nouveau serveur demande un nouveau code lors de cette installation manuelle.
+
+## Choisir la référence des 20 vues
+
+Dans l'onglet **20 vues**, rechercher un modèle déjà présent dans le corpus, puis utiliser ce modèle, demander **Autre référence**, ou revenir à la **Rotation automatique**. Le bouton de sélection existe également dans chaque dossier de références. Le choix reste enregistré jusqu'au suivant, et s'applique au prochain aperçu de fin de cycle ; il ne démarre pas un entraînement arrêté. Le moteur vérifie les exclusions, licences et fichiers avec le filtre habituel et utilise seulement des références compatibles (une seule photo si nécessaire). Si le choix est indisponible, l'aperçu automatique est utilisé et l'état le signale. Les exercices et scores de validation restent indépendants. La galerie affiche la demande en attente puis se rafraîchit lorsque l'aperçu est publié. Aucune suppression de photo ou de poids.
