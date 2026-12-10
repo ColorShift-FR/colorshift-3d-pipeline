@@ -18,6 +18,8 @@ def geometry(family,seed,grid_size=GRID_SIZE,rich=False):
     q=np.linspace(-.5,.5,grid_size,dtype=np.float32);x,y,z=np.meshgrid(q,q,q,indexing='ij')
     length=r.uniform(.70,.86);width=length*r.uniform(.38,.47)
     height=length*({'coupe':.27,'berline':.32,'compacte':.36,'suv':.43,'utilitaire':.48,'break':.36}[family])*r.uniform(.94,1.06)
+    if rich:
+        scale=r.uniform(.90,1.04);length*=scale;width*=r.uniform(.89,1.07)*scale;height*=r.uniform(.88,1.11)*scale
     bottom=-height/2;radius=height*r.uniform(.20,.26);wheel_x=length*r.uniform(.29,.34);wheel_y=width*.43
     lab=np.zeros(x.shape,np.uint8)
     def box(cx,cy,cz,rx,ry,rz,p=6):
@@ -26,7 +28,9 @@ def geometry(family,seed,grid_size=GRID_SIZE,rich=False):
     body=box(0,0,body_z,length/2,width/2,body_h)
     lab[body]=1
     cabin_len=length*({'coupe':.49,'berline':.55,'compacte':.65,'suv':.68,'utilitaire':.76,'break':.73}[family])
+    if rich:cabin_len*=r.uniform(.86,1.10)
     cabin_x=-length*(.035 if family=='utilitaire' else .06)
+    if rich:cabin_x+=length*r.uniform(-.035,.035)
     cabin=box(cabin_x,0,bottom+height*.72,cabin_len/2,width*.42,height*.28,4)
     lab[cabin]=2
     roof=box(cabin_x,0,bottom+height*.91,cabin_len*.36,width*.36,height*.09,5)
@@ -55,20 +59,28 @@ def geometry(family,seed,grid_size=GRID_SIZE,rich=False):
             for side in (-1,1):
                 lab[box(-length*.43,side*width*.23,body_z+body_h*.74,length*.014,width*.035,height*.11,4)]=1
     return lab
-def render(lab,az,el,size=64):
+def render(lab,az,el,size=64,palette=None):
     a,e=np.radians([az,el]);normal=np.array([np.cos(a)*np.cos(e),np.sin(a)*np.cos(e),np.sin(e)])
     right=np.array([-np.sin(a),np.cos(a),0.]);up=np.cross(normal,right)
     u=np.linspace(-.56,.56,size,dtype=np.float32)
-    xx,yy=np.meshgrid(u,u[::-1]);depth=np.linspace(.78,-.78,max(72,lab.shape[0]*2),dtype=np.float32)
-    xyz=normal[:,None,None,None]*depth[None,:,None,None]+right[:,None,None,None]*xx[None,None,:,:]+up[:,None,None,None]*yy[None,None,:,:]
-    coords=((xyz+.5)*(lab.shape[0]-1)).astype(np.float32)
-    hit=map_coordinates(lab,coords,order=0,mode='constant',cval=0,prefilter=False)
-    mask=hit>0;found=mask.any(axis=0);idx=mask.argmax(axis=0)
-    labels=np.take_along_axis(hit,idx[None],axis=0)[0];labels[~found]=0
-    d=depth[idx];d[~found]=0
+    depth=np.linspace(.78,-.78,max(72,lab.shape[0]*2),dtype=np.float32)
+    found=np.zeros((size,size),dtype=bool);labels=np.zeros((size,size),dtype=np.uint8);d=np.zeros((size,size),dtype=np.float32)
+    # Bound ray memory for the high-resolution curriculum. Legacy 32 grids
+    # keep the same ray coordinates and nearest-label sampling.
+    stride=16 if lab.shape[0]>=128 else size
+    for start in range(0,size,stride):
+        end=min(start+stride,size);xx,yy=np.meshgrid(u,u[::-1][start:end])
+        xyz=normal[:,None,None,None]*depth[None,:,None,None]+right[:,None,None,None]*xx[None,None,:,:]+up[:,None,None,None]*yy[None,None,:,:]
+        coords=((xyz+.5)*(lab.shape[0]-1)).astype(np.float32)
+        hit=map_coordinates(lab,coords,order=0,mode='constant',cval=0,prefilter=False)
+        mask=hit>0;ok=mask.any(axis=0);idx=mask.argmax(axis=0)
+        value=np.take_along_axis(hit,idx[None],axis=0)[0];value[~ok]=0
+        z=depth[idx];z[~ok]=0
+        found[start:end]=ok;labels[start:end]=value;d[start:end]=z
     dy,dx=np.gradient(d);shade=np.clip(.92+dx*3-dy*3,.65,1.15)
     rgba=np.zeros((size,size,4),np.uint8)
-    rgba[:,:,:3]=np.clip(PALETTE[labels]*shade[:,:,None],0,255).astype(np.uint8)
+    colors=PALETTE if palette is None else palette
+    rgba[:,:,:3]=np.clip(colors[labels]*shade[:,:,None],0,255).astype(np.uint8)
     rgba[:,:,3]=found*255
     return Image.fromarray(rgba,'RGBA').resize((128,128),Image.Resampling.BILINEAR)
 def build(root,count=60,seed=2026,size=64):
