@@ -127,3 +127,16 @@ class MobileTests(unittest.TestCase):
         stored=json.loads(path.read_text())
         self.assertEqual(set(stored),{'nonce'})
         self.assertNotIn(self.http.password,path.read_text())
+    def test_manual_angle_label_bound_to_photo_and_authenticated(self):
+        from cs_angle_labels import read_label
+        self.assertEqual(self.req('/api/angle-label',{'id':'commons-123','angle':3})[0],401)
+        cookie=self.login()
+        self.assertEqual(self.req('/api/angle-label',{'id':'commons-123','angle':True},cookie=cookie)[0],400)
+        self.assertEqual(self.req('/api/angle-label',{'id':'commons-123','angle':20},cookie=cookie)[0],400)
+        self.assertEqual(self.req('/api/angle-label',{'id':'commons-123','angle':0},cookie=cookie)[0],200)
+        row=self.store.records()['commons-123']
+        self.assertEqual(read_label(self.store.angle_labels,row),0)
+        self.assertIsNone(read_label(self.store.angle_labels,{**row,'sha256':'b'*64}))
+        self.assertEqual(self.store.reference_groups(mode='angles')['total'],0)
+        self.assertEqual(self.req('/api/angle-label',{'id':'commons-123','angle':None},cookie=cookie)[0],200)
+        self.assertEqual(self.store.reference_groups(mode='angles')['total'],1)
