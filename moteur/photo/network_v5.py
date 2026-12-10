@@ -124,21 +124,38 @@ class PhotoV5(nn.Module):
         geom=F.interpolate(coverage.flatten(0,1),size=a.shape[-2:],mode='bilinear',align_corners=False)
         a=a*(.20+.80*geom)
         return (torch.cat([raw[:,:3].sigmoid()*a,a],1)*2-1).reshape(b,n,4,resolution,resolution)
-    def geometry_loss(self,refs,refposes,occupancy):
-        maps,_,_,volume=self.encode(refs,refposes)
+    def prepare_views(self,refs,refposes):
+        return self.encode(refs,refposes),self.encode(refs.flip(-1),reflect_pose(refposes))
+    def decode_prepared(self,states,poses,resolution=256):
+        direct,mirrored=states
+        right=poses[...,0]<-1e-5
+        if not bool(right.any()):return self.decode(direct,poses,resolution)
+        if bool(right.all()):return self.decode(mirrored,reflect_pose(poses),resolution).flip(-1)
+        if bool((right==right[:1]).all()):
+            # Decode each camera exactly once, restoring requested order.
+            left_ids=torch.where(~right[0])[0];right_ids=torch.where(right[0])[0]
+            a=self.decode(direct,poses[:,left_ids],resolution)
+            b=self.decode(mirrored,reflect_pose(poses[:,right_ids]),resolution).flip(-1)
+            order=torch.cat((left_ids,right_ids)).argsort()
+            return torch.cat((a,b),1)[:,order]
+        a=self.decode(direct,poses,resolution)
+        b=self.decode(mirrored,reflect_pose(poses),resolution).flip(-1)
+        return torch.where(right[...,None,None,None],b,a)
+    def geometry_from_states(self,states,occupancy):
+        maps,_,_,volume=states[0]
+        reflected,_,_,mirror_volume=states[1]
         direct=self.geometry.occupancy_loss(maps,occupancy,volume)
-        reflected,_,_,mirror_volume=self.encode(refs.flip(-1),reflect_pose(refposes))
-        # Original voxel layout is x,y,z: reflection reverses y.
         return .5*(direct+self.geometry.occupancy_loss(reflected,occupancy.flip(2),mirror_volume))
+    def geometry_loss(self,refs,refposes,occupancy):
+        return self.geometry_from_states(self.prepare_views(refs,refposes),occupancy)
+    def forward_with_geometry(self,refs,poses,refposes,occupancy,resolution=256):
+        states=self.prepare_views(refs,refposes)
+        return self.decode_prepared(states,poses,resolution),self.geometry_from_states(states,occupancy)
     def forward(self,refs,poses,refposes,resolution=256):
-        # Right-hand views share the left-hand decoder through reflected inputs.
-        # Actual right-side evidence remains in the input; no image is pasted.
         right=poses[...,0]<-1e-5
         if not bool(right.any()):return self.decode(self.encode(refs,refposes),poses,resolution)
-        mirrored=self.decode(self.encode(refs.flip(-1),reflect_pose(refposes)),reflect_pose(poses),resolution).flip(-1)
-        if bool(right.all()):return mirrored
-        direct=self.decode(self.encode(refs,refposes),poses,resolution)
-        return torch.where(right[...,None,None,None],mirrored,direct)
+        if bool(right.all()):return self.decode(self.encode(refs.flip(-1),reflect_pose(refposes)),reflect_pose(poses),resolution).flip(-1)
+        return self.decode_prepared(self.prepare_views(refs,refposes),poses,resolution)
 @torch.no_grad()
 def all_views(model,refs,refposes,chunk=2,resolution=256):
     state=model.encode(refs,refposes);poses=cameras(refs.device)[None].expand(len(refs),-1,-1)
@@ -156,13 +173,14 @@ def iter_2k(model,refs,refposes):
 @torch.no_grad()
 def all_views9(model,refs,refposes,chunk=2,resolution=256):
     poses=cameras9(refs.device)[None].expand(len(refs),-1,-1)
-    return torch.cat([model(refs,poses[:,i:i+chunk],refposes,resolution) for i in range(0,9,chunk)],1)
+    states=model.prepare_views(refs,refposes)
+    return torch.cat([model.decode_prepared(states,poses[:,i:i+chunk],resolution) for i in range(0,9,chunk)],1)
 
 @torch.no_grad()
 def iter_2k9(model,refs,refposes):
     if len(refs)!=1:raise ValueError('2K generation requires one vehicle at a time')
-    poses=cameras9(refs.device)
+    poses=cameras9(refs.device);states=model.prepare_views(refs,refposes)
     for i in range(9):
         pose=poses[i:i+1]
-        base=model(refs,pose[None],refposes)[:,0]
+        base=model.decode_prepared(states,pose[None])[:,0]
         yield i,render_2k(model,base,pose),base[0].float().cpu()
