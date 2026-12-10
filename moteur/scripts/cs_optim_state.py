@@ -8,14 +8,40 @@ def signature(model,optim):
 def pack_optim(model,optim):
     return {'schema':1,'kind':'AdamW','signature':signature(model,optim),'state':optim.state_dict()}
 
-def restore_optim(model,optim,payload):
+def expand_payload(model,optim,payload):
+    """Match old parameters by name, shape and dtype, never by positional index."""
+    if not isinstance(payload,dict) or payload.get('schema')!=1 or payload.get('kind')!='AdamW':return None
+    try:
+        current_sig=signature(model,optim)
+        old_sig=payload['signature'];state=payload['state'];current=optim.state_dict()
+        if len(old_sig)!=len(current_sig) or len(state['param_groups'])!=len(current_sig):return None
+        mapped={};old_ids=set();old_names=set()
+        for old,new,og,ng in zip(old_sig,current_sig,state['param_groups'],current['param_groups']):
+            if len(old)!=len(og['params']) or len(new)!=len(ng['params']):return None
+            if any(og.get(k)!=ng.get(k) for k in ('betas','eps','amsgrad','maximize')):return None
+            index={entry[0]:(entry,i) for entry,i in zip(new,ng['params'])}
+            for entry,i in zip(old,og['params']):
+                name=entry[0]
+                if name in old_names or i in old_ids or name not in index or index[name][0]!=entry:return None
+                old_names.add(name);old_ids.add(i)
+                if i in state['state']:mapped[index[name][1]]=state['state'][i]
+        if set(state['state'])-old_ids:return None
+        if sum(map(len,old_sig))>=sum(map(len,current_sig)):return None
+        return {'schema':1,'kind':'AdamW','signature':current_sig,'state':{'state':mapped,'param_groups':current['param_groups']}}
+    except (KeyError,TypeError,ValueError,AttributeError,IndexError):return None
+
+def restore_optim(model,optim,payload,allow_expansion=False):
     """Only restore into a fresh optimizer, and reject incompatible states."""
     if not isinstance(payload,dict) or not payload:return False
     if optim.state:raise ValueError('Optimizer must be fresh before resume')
     initial=optim.state_dict()
     try:
         if not isinstance(payload,dict) or payload.get('schema')!=1 or payload.get('kind')!='AdamW':return False
-        if payload.get('signature')!=signature(model,optim):return False
+        if payload.get('signature')!=signature(model,optim):
+            if not allow_expansion:return False
+            payload=expand_payload(model,optim,payload)
+            if payload is None:return False
+            print('Moments AdamW des parametres historiques repris ; nouvelles couches initialisees.',flush=True)
         state=payload['state']
         saved=state['param_groups']
         if len(saved)!=len(optim.param_groups):return False
