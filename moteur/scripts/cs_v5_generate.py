@@ -22,7 +22,7 @@ def pair():
     if not prior.is_file() or not (WEIGHTS/'photo.pt').is_file():return None
     ds=digest(prior)
     c=torch.load(WEIGHTS/'photo.pt',map_location='cpu',weights_only=True)
-    if c.get('version')!=VERSION or c.get('dataset')!=ds or c.get('training_mode')!=MODE:return None
+    if c.get('version')!=VERSION or c.get('dataset')!=ds or c.get('training_mode')!=MODE or c.get('metrics',{}).get('metrics_version')!=METRICS_VERSION:return None
     return WEIGHTS,ds
 def load_model(folder,ds,stage,device):
     c=torch.load(folder/('mesh9.pt' if stage=='mesh' else stage+'.pt'),map_location='cpu',weights_only=True)
@@ -160,7 +160,7 @@ def main():
                 views=torch.stack(bases)
                 report['photo_2k_quality']=view_quality(torch.stack(actual))
             else:
-                views=all_views(model,inputs,refposes)[0].cpu()
+                views=all_views(model,inputs,refposes,chunk=1,resolution=512 if model.native_head is not None else 256)[0].cpu()
                 for i,t in enumerate(views):save_view(out/f'{i:02d}.png',t)
             report['learned_2k_output']=trained_2k
             report['primary_reference_count']=primary_count
