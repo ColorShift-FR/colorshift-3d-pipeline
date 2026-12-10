@@ -1,5 +1,5 @@
 """Private local mobile workshop. Expose only via a private HTTPS Tailscale Serve.
-No shell execution, uploads, public binding or access to arbitrary paths.
+Only fixed lifecycle commands, no arbitrary shell, uploads or public binding.
 """
 import argparse, base64, hashlib, hmac, io, json, os, re, secrets, time
 from pathlib import Path
@@ -8,6 +8,10 @@ from http.cookies import SimpleCookie, CookieError
 from html.parser import HTMLParser
 from urllib.parse import urlsplit, parse_qs
 from PIL import Image, ImageOps, ImageDraw
+try:
+    from .programs import Programs,ProgramError
+except ImportError:
+    from programs import Programs,ProgramError
 
 ENGINE=Path(__file__).resolve().parents[1]
 LOCAL=ENGINE.parent/'local'
@@ -194,7 +198,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_data(200,p.read_bytes(),types[p.suffix])
             if not self.authenticated():return self.error(401,'Connexion requise')
             store=self.server.store
-            if path=='/api/status':return self.send_data(200,store.status())
+            if path=='/api/status':
+                state=store.status();programs=getattr(self.server,'programs',None)
+                state['programs']=programs.status() if programs else {'available':False}
+                return self.send_data(200,state)
             if path=='/api/gallery':return self.send_data(200,store.gallery())
             if path=='/api/references':
                 q=parse_qs(url.query);offset=max(0,min(100000,int(q.get('offset',['0'])[0])))
@@ -233,21 +240,32 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/logout':
                 self.server.session=secrets.token_urlsafe(32)
                 return self.send_data(200,{'ok':True},cookie='cs_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0')
+            if self.path=='/api/program':
+                programs=getattr(self.server,'programs',None)
+                if programs is None:return self.error(503,'Pilotage indisponible')
+                return self.send_data(202,programs.submit(data.get('action')))
             if self.path=='/api/control':return self.send_data(200,self.server.store.control(data.get('action')))
             if self.path=='/api/review':return self.send_data(200,self.server.store.review(data.get('id'),data.get('decision'),data.get('reason')))
             if self.path=='/api/feedback':return self.send_data(200,self.server.store.report(data.get('view'),data.get('reason'),data.get('preview_id')))
             return self.error(404,'Action inconnue')
+        except ProgramError as exc:self.error(409,str(exc))
         except (ValueError,TypeError):self.error(400,'Action invalide ou aperçu périmé')
         except OSError:self.error(503,'Écriture locale indisponible')
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--port',type=int,default=8765);a=p.parse_args()
     server=ThreadingHTTPServer(('127.0.0.1',a.port),Handler)
-    server.store=Store();server.password=secrets.token_urlsafe(18);server.session=secrets.token_urlsafe(32)
+    server.store=Store();server.password=os.environ.pop('CS_MOBILE_PASSWORD',None) or secrets.token_urlsafe(18);server.session=secrets.token_urlsafe(32)
+    restart=[False]
+    def reload_server():
+        if os.environ.get('CS_MOBILE_SUPERVISED')=='1':
+            restart[0]=True;server.shutdown()
+    server.programs=Programs(ENGINE.parent,LOCAL,reload_server if os.environ.get('CS_MOBILE_SUPERVISED')=='1' else None)
     print('ColorShift Mobile : http://127.0.0.1:'+str(a.port),flush=True)
     print('Code de connexion (privé, valable pour cette session) : '+server.password,flush=True)
     print('Accès distant : Tailscale Serve uniquement. Ne pas utiliser Funnel.',flush=True)
     try:server.serve_forever()
     except KeyboardInterrupt:pass
     finally:server.server_close()
-if __name__=='__main__':main()
+    return 75 if restart[0] else 0
+if __name__=='__main__':raise SystemExit(main())
