@@ -27,6 +27,7 @@ def dashboard(**kwargs):
 from cs_training_preview import init_preview,publish_preview
 from cs_preview_choice import choose_preview,read_choice
 from torch.utils.data import DataLoader
+from concurrent.futures import ThreadPoolExecutor
 ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'v6-2k-weights'
 LEGACY=ROOT/'local'/'v5-weights'
@@ -73,8 +74,11 @@ def calibrated(manifest,row,rng,device,unknown_refs=False,extra_target=False):
     poses=torch.stack([pose_features(None,True) if unknown_refs else pose_features(VIEWS20[j]) for j in ref_indices])[None].to(device)
     target=torch.stack([rgba(safe_path(manifest.parent,row['images'][VIEWS.index(VIEWS20[j])])) for j in targets]).to(device)
     return refs,poses,cameras(device)[targets][None],target
-def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
-    refs,poses,target,held=real_tensors(ex,device,weak_poses=not validation)
+def real_loss(model,ex,device,perceptual=None,rng=None,validation=False,prepared=None):
+    if prepared is None:refs,poses,target,held=real_tensors(ex,device,weak_poses=not validation)
+    else:
+        refs,poses,target,held=prepared
+        refs=refs.to(device);poses=poses.to(device)
     manual=valid_index(ex[1].get('angle_index'))
     label=ex[1].get('angle_index') if validation else training_label(ex[1])
     if not validation and rng is not None and rng.random()<.5:
@@ -376,30 +380,35 @@ def main():
             # Prefer actual high-resolution targets in the real-photo exercises.
             # The exercise selectors already prioritize ordinary vehicles and native detail.
             dashboard(sync=False,phase='TRAINING',batch=0,batches=steps)
-            for i in range(steps):
-                opt.zero_grad(set_to_none=True)
-                hr_level=0
-                if tr and i%2==0:
-                    ex=real_schedule[(i//2)%len(real_schedule)]
-                    loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng);hr_level=m['hr_level'];kind='apparence sans pose (tete separee)' if m.get('unposed') else 'photo reelle avec angle' 
-                else:
-                    synthetic_index=i//2 if tr else i
-                    row=tasks[synthetic_index%len(tasks)]
-                    refs,poses,cam,target=calibrated(manifest,row,rng,device,unknown_refs=(synthetic_index%2==0),extra_target=True)
-                    local_indices=(cam[0,:,None]-cameras(device)[None]).square().sum(-1).argmin(-1)
-                    indices=torch.tensor([LABEL_VIEWS.index(VIEWS20[int(k)]) for k in local_indices],device=device)
-                    logits=model.classify_angle(torch.stack([reference(t) for t in target]))
-                    import numpy as np
-                    occupancy=torch.from_numpy(np.load(safe_path(manifest.parent,row['occupancy']),allow_pickle=False)).float()[None].to(device)
-                    outputs,geom=model.forward_with_geometry(refs,cam,poses,occupancy)
-                    pred=outputs[0]
-                    loss=appearance(pred,target)+4*calibrated_geometry_loss(pred,target)+3*geom+.25*F.cross_entropy(logits,indices);kind='volume + 3 angles calibres'
-                if not torch.isfinite(loss):raise ValueError('Nonfinite V5 loss')
-                loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step()
-                if hr_level:
-                    model.hr_steps[:hr_level]+=1;model.joint_hr_steps[:hr_level]+=1
-                print(f'Photo V6 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {float(loss.detach()):.4f}',flush=True)
-                dashboard(batch=i+1,batches=steps,train_loss=float(loss.detach()),collection_retry_seconds=0)
+            with ThreadPoolExecutor(max_workers=1,thread_name_prefix='cs-photo-read') as loader_pool:
+                next_real=loader_pool.submit(real_tensors,real_schedule[0],'cpu',True) if tr else None
+                for i in range(steps):
+                    opt.zero_grad(set_to_none=True)
+                    hr_level=0
+                    if tr and i%2==0:
+                        ex=real_schedule[(i//2)%len(real_schedule)]
+                        prepared=next_real.result()
+                        # Keep only one upcoming example in RAM, never stage GPU tensors.
+                        next_real=loader_pool.submit(real_tensors,real_schedule[(i//2+1)%len(real_schedule)],'cpu',True) if i+2<steps else None
+                        loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng,prepared=prepared);hr_level=m['hr_level'];kind='apparence sans pose (tete separee)' if m.get('unposed') else 'photo reelle avec angle' 
+                    else:
+                        synthetic_index=i//2 if tr else i
+                        row=tasks[synthetic_index%len(tasks)]
+                        refs,poses,cam,target=calibrated(manifest,row,rng,device,unknown_refs=(synthetic_index%2==0),extra_target=True)
+                        local_indices=(cam[0,:,None]-cameras(device)[None]).square().sum(-1).argmin(-1)
+                        indices=torch.tensor([LABEL_VIEWS.index(VIEWS20[int(k)]) for k in local_indices],device=device)
+                        logits=model.classify_angle(torch.stack([reference(t) for t in target]))
+                        import numpy as np
+                        occupancy=torch.from_numpy(np.load(safe_path(manifest.parent,row['occupancy']),allow_pickle=False)).float()[None].to(device)
+                        outputs,geom=model.forward_with_geometry(refs,cam,poses,occupancy)
+                        pred=outputs[0]
+                        loss=appearance(pred,target)+4*calibrated_geometry_loss(pred,target)+3*geom+.25*F.cross_entropy(logits,indices);kind='volume + 3 angles calibres'
+                    if not torch.isfinite(loss):raise ValueError('Nonfinite V5 loss')
+                    loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step()
+                    if hr_level:
+                        model.hr_steps[:hr_level]+=1;model.joint_hr_steps[:hr_level]+=1
+                    print(f'Photo V6 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {float(loss.detach()):.4f}',flush=True)
+                    dashboard(batch=i+1,batches=steps,train_loss=float(loss.detach()),collection_retry_seconds=0)
             dashboard(phase='VALIDATION')
             metrics=evaluate(model,manifest,prior['validation'],val,device,perceptual)
             checkpoint(WEIGHTS/'working.pt',model,ds,cycle,metrics)
