@@ -1,5 +1,5 @@
 """Local foreground worker. No asset upload or remote shell."""
-import argparse,json,os,subprocess,sys,time
+import argparse,json,os,secrets,subprocess,sys,time
 from pathlib import Path
 from incidents import record,flush,classify
 from cs_training_dashboard import update as dashboard
@@ -15,8 +15,9 @@ def main():
     if a.mode=='catalog':a.mode='generation'
     lock=LOCAL/'worker.json'
     # Exclusive creation prevents concurrent launch. A stale lock is handled by the Windows stop script.
+    run_id=secrets.token_hex(16)
     try:
-        with lock.open('x',encoding='utf-8') as f: json.dump({'pid':os.getpid(),'script':str(Path(__file__).resolve()),'mode':a.mode},f)
+        with lock.open('x',encoding='utf-8') as f: json.dump({'pid':os.getpid(),'script':str(Path(__file__).resolve()),'mode':a.mode,'run_id':run_id},f)
     except FileExistsError: print('Existing worker lock. Use outils/ARRETER.bat before restarting.');return 3
     started=time.monotonic();stamp=time.strftime('%Y%m%d-%H%M%S')
     out=ROOT/'experiments'/'runs'/('local-test-'+stamp)
@@ -31,6 +32,8 @@ def main():
             if awake.acquire():print('Veille automatique suspendue pendant l entrainement. Ecran libre de s eteindre.',flush=True)
             elif os.name=='nt':print('Attention : demande anti-veille refusee par Windows.',flush=True)
             env['CS_TRAINING_SYNC']='1'
+            env['CS_WORKER_RUN_ID']=run_id
+            env['CS_WORKER_PID']=str(os.getpid())
             dashboard(force=True,reset=True,enabled=True,status='RUNNING',phase='STARTUP',stage='both',accepted=0,rejected=0)
         if a.mode=='test':
             env['CS_SMOKE_DIR']=str(out)
@@ -61,6 +64,7 @@ def main():
             data=json.loads((out/'report.json').read_text(encoding='utf-8'))
             for k in ('vehicle','views','bytes_raw','iou_min','edge_ssim_min','inliers_min','dino','lpips','compression'):
                 if k in data:summary[k]=data[k]
+        if a.mode=='train' and result==130:summary['status']='STOPPED'
         print('Exit code:',result,flush=True)
         if a.mode=='test' and result==0 and any(summary.get(k,0)<t for k,t in [('iou_min',.98),('edge_ssim_min',.90),('inliers_min',.85)]):record('metrics','QUALITY_GATE_FAILED')
         return result
