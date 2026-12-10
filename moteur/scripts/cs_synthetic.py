@@ -13,9 +13,9 @@ def sha(path):
     with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 def save(path,data):
     tmp=path.with_suffix('.tmp');tmp.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8');tmp.replace(path)
-def geometry(family,seed):
+def geometry(family,seed,grid_size=GRID_SIZE,rich=False):
     r=np.random.default_rng(seed)
-    q=np.linspace(-.5,.5,GRID_SIZE,dtype=np.float32);x,y,z=np.meshgrid(q,q,q,indexing='ij')
+    q=np.linspace(-.5,.5,grid_size,dtype=np.float32);x,y,z=np.meshgrid(q,q,q,indexing='ij')
     length=r.uniform(.70,.86);width=length*r.uniform(.38,.47)
     height=length*({'coupe':.27,'berline':.32,'compacte':.36,'suv':.43,'utilitaire':.48,'break':.36}[family])*r.uniform(.94,1.06)
     bottom=-height/2;radius=height*r.uniform(.20,.26);wheel_x=length*r.uniform(.29,.34);wheel_y=width*.43
@@ -44,14 +44,24 @@ def geometry(family,seed):
     for side in (-1,1):
         lab[box(length*.46,side*width*.29,body_z+body_h*.32,length*.045,width*.16,height*.10,4)]=5
         lab[box(-length*.46,side*width*.29,body_z+body_h*.30,length*.045,width*.15,height*.09,4)]=6
+    if rich:
+        # Original procedural details. These are fictitious designs, not scans.
+        for side in (-1,1):
+            mirror_x=cabin_x+cabin_len*.40
+            lab[box(mirror_x,side*width*.55,body_z+body_h*.75,length*.027,width*.095,height*.055,4)]=1
+            lab[box(0,side*width*.48,bottom+height*.20,length*.36,width*.035,height*.035,4)]=3
+        if r.random()<.30 and family in ('coupe','berline','compacte'):
+            lab[box(-length*.43,0,body_z+body_h*.9,length*.04,width*.43,height*.032,4)]=1
+            for side in (-1,1):
+                lab[box(-length*.43,side*width*.23,body_z+body_h*.74,length*.014,width*.035,height*.11,4)]=1
     return lab
 def render(lab,az,el,size=64):
     a,e=np.radians([az,el]);normal=np.array([np.cos(a)*np.cos(e),np.sin(a)*np.cos(e),np.sin(e)])
     right=np.array([-np.sin(a),np.cos(a),0.]);up=np.cross(normal,right)
     u=np.linspace(-.56,.56,size,dtype=np.float32)
-    xx,yy=np.meshgrid(u,u[::-1]);depth=np.linspace(.78,-.78,72,dtype=np.float32)
+    xx,yy=np.meshgrid(u,u[::-1]);depth=np.linspace(.78,-.78,max(72,lab.shape[0]*2),dtype=np.float32)
     xyz=normal[:,None,None,None]*depth[None,:,None,None]+right[:,None,None,None]*xx[None,None,:,:]+up[:,None,None,None]*yy[None,None,:,:]
-    coords=((xyz+.5)*(GRID_SIZE-1)).astype(np.float32)
+    coords=((xyz+.5)*(lab.shape[0]-1)).astype(np.float32)
     hit=map_coordinates(lab,coords,order=0,mode='constant',cval=0,prefilter=False)
     mask=hit>0;found=mask.any(axis=0);idx=mask.argmax(axis=0)
     labels=np.take_along_axis(hit,idx[None],axis=0)[0];labels[~found]=0
