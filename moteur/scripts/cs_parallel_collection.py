@@ -14,16 +14,29 @@ def retry_delay(status,state):
 
 class Collector:
     def __init__(self,budget):
-        self.budget=budget;self.proc=None
+        self.budget=budget;self.proc=None;self.next_launch=0.
     def __enter__(self):
+        self.ensure();return self
+    def ensure(self):
+        if self.proc is not None and self.proc.poll() is None:return True
+        if time.monotonic()<self.next_launch:return False
+        self.next_launch=time.monotonic()+60
+        if self.proc is not None and self.proc.stdin:self.proc.stdin.close()
         # Dedicated CPU budget: avoid contending with training for all cores.
         threads=str(max(1,min(4,(os.cpu_count() or 2)//4)))
         env={**os.environ,'CUDA_VISIBLE_DEVICES':'','OMP_NUM_THREADS':threads,'MKL_NUM_THREADS':threads,'CS_COLLECT_CPU_THREADS':threads}
-        self.proc=subprocess.Popen([sys.executable,'-u',str(Path(__file__).resolve()),'--budget',str(self.budget)],stdin=subprocess.PIPE,env=env)
-        return self
+        try:
+            self.proc=subprocess.Popen([sys.executable,'-u',str(Path(__file__).resolve()),'--budget',str(self.budget)],stdin=subprocess.PIPE,env=env)
+            return True
+        except OSError:
+            self.proc=None
+            print('Collecteur CPU indisponible ; apprentissage local maintenu.',flush=True)
+            return False
     def __exit__(self,*exc):
         if self.proc is not None:
-            if self.proc.stdin:self.proc.stdin.close()
+            if self.proc.stdin:
+                try:self.proc.stdin.close()
+                except OSError:pass
             # Finish the in-flight request and atomic state write before the
             # training worker releases its lock or a Git update begins.
             self.proc.wait()
@@ -32,6 +45,9 @@ def run(budget):
     import torch
     from cs_random_references import collect_round,TrainingFilter,read_state
     torch.set_num_threads(int(os.environ.get('CS_COLLECT_CPU_THREADS','2')))
+    torch.set_num_interop_threads(1)
+    import cv2
+    cv2.setNumThreads(1)
     stop=threading.Event()
     def monitor():
         try:sys.stdin.buffer.read(1)
