@@ -1,4 +1,4 @@
-import sys,unittest,random
+import sys,unittest,random,tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import torch
@@ -8,6 +8,14 @@ from photo.losses_v5 import appearance,angle_loss,view_quality,target_quality,po
 from photo.data_v5 import exercises,reference
 from cs_v5_train import ready,METRICS_VERSION
 class PhotoV5Tests(unittest.TestCase):
+    def photo_rows(self,count,split='train',author='Photographe A',color=(185,20,20,255),title='Berline'):
+        from PIL import Image
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        rows=[]
+        for i in range(count):
+            path=Path(tmp.name)/f'{i}.png';Image.new('RGBA',(64,64),color).save(path)
+            rows.append(dict(group='a/b/v1',split=split,sha256=str(path),path=str(path),target=str(path),author=author,title=title))
+        return rows
     def test_native_forward_backward_and_pose(self):
         torch.set_num_threads(2);torch.manual_seed(4)
         m=PhotoV5();r=torch.rand(1,2,3,256,256)*2-1
@@ -25,8 +33,7 @@ class PhotoV5Tests(unittest.TestCase):
         self.assertFalse(view_quality(v)['passed'])
         self.assertFalse(ready(dict(heldout_groups=2,heldout_loss=.2,passed_fraction=1,diversity=.001,detail=.08)))
     def test_excluded_target_and_split(self):
-        rows=[dict(group='a/b/v1',split='train',sha256=str(i),path=str(i)) for i in range(7)]
-        rows+=[dict(group='a/b/v1',split='validation',sha256='v',path='v')]
+        rows=self.photo_rows(7)+self.photo_rows(1,'validation')
         ex=exercises(rows,'train',42)
         self.assertTrue(ex)
         for refs,target,held in ex:
@@ -53,9 +60,9 @@ class PhotoV5Tests(unittest.TestCase):
         for key,value in [('lpips',None),('dino',.5),('iou',.5),('texture_ratio',.1),('metrics_version',1),('pose_accuracy',.1),('hr_2k_steps',0),('hr_loss',.3)]:
             self.assertFalse(ready({**m,key:value}))
     def test_two_references_for_heldout(self):
-        rows=[dict(group='a/b/v1',split='validation',sha256=str(i),path=str(i)) for i in range(2)]
+        rows=self.photo_rows(2,'validation')
         self.assertEqual(exercises(rows,'validation',42),[])
-        rows.append(dict(group='a/b/v1',split='validation',sha256='2',path='2'))
+        rows.extend(self.photo_rows(1,'validation'))
         self.assertTrue(exercises(rows,'validation',42))
         for refs,target,held in exercises(rows,'validation',42):
             self.assertTrue(held)
@@ -100,3 +107,23 @@ class PhotoV5Tests(unittest.TestCase):
         result=render_2k(model,base,pose,tile=64)
         self.assertEqual(result.shape,(4,2048,2048))
         self.assertTrue(torch.isfinite(result).all())
+    def test_incompatible_same_generation_not_mixed(self):
+        from cs_reference_identity import compatible,coherent_groups
+        sedan=self.photo_rows(3)
+        highroof=self.photo_rows(2,author='Photographe B',color=(225,225,225,255),title='Ambulance')
+        other_paint=self.photo_rows(1,color=(15,35,210,255))
+        other_style=self.photo_rows(1,title='Ambulance')
+        self.assertTrue(compatible(sedan[0],sedan[1]))
+        self.assertFalse(compatible(sedan[0],highroof[0]))
+        self.assertFalse(compatible(sedan[0],other_paint[0]))
+        self.assertFalse(compatible(sedan[0],other_style[0]))
+        rows=highroof+other_paint+other_style+sedan
+        out=exercises(rows,'train',42)
+        self.assertTrue(out)
+        for refs,target,held in out:
+            self.assertTrue(held)
+            self.assertEqual(len(refs),2)
+            self.assertIn(target,sedan)
+            self.assertTrue(all(r in sedan for r in refs))
+        self.assertEqual(coherent_groups(highroof+other_paint+other_style),set())
+        self.assertEqual(coherent_groups(rows),{'a/b/v1'})
