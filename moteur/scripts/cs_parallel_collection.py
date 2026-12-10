@@ -21,7 +21,9 @@ class Collector:
         if self.proc is not None and self.proc.poll() is None:return True
         if time.monotonic()<self.next_launch:return False
         self.next_launch=time.monotonic()+60
-        if self.proc is not None and self.proc.stdin:self.proc.stdin.close()
+        if self.proc is not None and self.proc.stdin:
+            try:self.proc.stdin.close()
+            except OSError:pass
         # Dedicated CPU budget: avoid contending with training for all cores.
         threads=str(max(1,min(4,(os.cpu_count() or 2)//4)))
         env={**os.environ,'CUDA_VISIBLE_DEVICES':'','OMP_NUM_THREADS':threads,'MKL_NUM_THREADS':threads,'CS_COLLECT_CPU_THREADS':threads}
@@ -41,7 +43,32 @@ class Collector:
             # training worker releases its lock or a Git update begins.
             self.proc.wait()
 
+def acquire_writer_lock(path):
+    """The OS releases this lock even when a previous process crashes."""
+    path.parent.mkdir(parents=True,exist_ok=True)
+    file=path.open('a+b')
+    try:
+        if os.name=='nt':
+            import msvcrt
+            file.seek(0,2)
+            if file.tell()==0:file.write(b'0');file.flush()
+            file.seek(0);msvcrt.locking(file.fileno(),msvcrt.LK_NBLCK,1)
+        else:
+            import fcntl
+            fcntl.flock(file.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+        return file
+    except OSError:
+        file.close();return None
+
 def run(budget):
+    guard=acquire_writer_lock(STATUS.with_name('collector.lock'))
+    if guard is None:
+        print('Collecteur precedent encore actif ; nouvelle collecte reportee.',flush=True)
+        return
+    try:run_locked(budget)
+    finally:guard.close()
+
+def run_locked(budget):
     import torch
     from cs_random_references import collect_round,TrainingFilter,read_state
     torch.set_num_threads(int(os.environ.get('CS_COLLECT_CPU_THREADS','2')))
