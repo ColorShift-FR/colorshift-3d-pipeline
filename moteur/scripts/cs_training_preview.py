@@ -17,7 +17,7 @@ def write_atomic(path,text):
     path.parent.mkdir(parents=True,exist_ok=True)
     tmp=path.with_suffix('.tmp');tmp.write_text(text,encoding='utf-8');tmp.replace(path)
 def page(body):
-    return '<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ColorShift | Entraînement</title><style>'+STYLE+'</style></head><body><main><h1>ColorShift — atelier des IA</h1><p class="muted">Aperçu local · aucun fichier envoyé à GitHub · résultats expérimentaux</p><button id="toggle">Suspendre actualisation</button> <button onclick="location.reload()">Actualiser maintenant</button>'+body+'</main><script>'+JS+'</script></body></html>'
+    return '<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ColorShift | Entraînement</title><style>'+STYLE+'</style></head><body><main><h1>ColorShift — atelier des IA</h1><p class="muted">Aperçu local · aucun fichier envoyé à GitHub · résultats expérimentaux</p><button id="toggle">Suspendre actualisation</button> <button onclick="location.reload()">Actualiser maintenant</button> <p><a href="reference-pilot.html">Ouvrir le test IA des 15 références</a></p>'+body+'</main><script>'+JS+'</script></body></html>'
 def init_preview(out=OUT,open_browser=True):
     out.mkdir(parents=True,exist_ok=True);p=out/'index.html'
     if not p.is_file():write_atomic(p,page('<div class="status">Collecte et initialisation. Les créations apparaîtront après les premières étapes Photo.</div>'))
