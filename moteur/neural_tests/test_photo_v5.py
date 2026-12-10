@@ -55,9 +55,10 @@ class PhotoV5Tests(unittest.TestCase):
         m=dict(metrics_version=METRICS_VERSION,heldout_groups=2,heldout_loss=.2,
                passed_fraction=1.,diversity=.08,detail=.04,iou=.8,rgb_error=.1,
                texture_ratio=1.,lpips=.2,dino=.85,pose_count=6,pose_accuracy=.9,
+               real_angle_count=4,real_angle_groups=2,real_angle_accuracy=.8,
                hr_2k_steps=30,hr_val_count=3,hr_val_groups=2,hr_loss=.1,hr_baseline=.2)
         self.assertTrue(ready(m))
-        for key,value in [('lpips',None),('dino',.5),('iou',.5),('texture_ratio',.1),('metrics_version',1),('pose_accuracy',.1),('hr_2k_steps',0),('hr_loss',.3)]:
+        for key,value in [('lpips',None),('dino',.5),('iou',.5),('texture_ratio',.1),('metrics_version',1),('pose_accuracy',.1),('real_angle_accuracy',.1),('real_angle_count',0),('hr_2k_steps',0),('hr_loss',.3)]:
             self.assertFalse(ready({**m,key:value}))
     def test_two_references_for_heldout(self):
         rows=self.photo_rows(2,'validation')
@@ -151,3 +152,33 @@ class PhotoV5Tests(unittest.TestCase):
         ex3,result3=choose_preview(a+b,val,[],{'mode':'next','id':'request2'},result2,103)
         self.assertEqual(result3['group'],result2['group'])
         self.assertEqual(choose_preview(a+b,val,[],{'mode':'group','id':'request3','group':'unknown'},result3,104)[1]['state'],'unavailable')
+    def test_angle_head_migration_and_supervised_ranking(self):
+        from photo.losses_v5 import labelled_angle_loss,labelled_angle_accuracy
+        from cs_angle_labels import VIEWS
+        from cs_v4_models import VIEWS20
+        self.assertEqual(VIEWS,tuple(VIEWS20))
+        torch.set_num_threads(2)
+        original=PhotoV5()
+        legacy={k:v for k,v in original.state_dict().items() if not k.startswith('angle_head.')}
+        model=PhotoV5()
+        self.assertTrue(model.load_compatible(legacy))
+        self.assertTrue(torch.equal(model.camera_seed.weight,original.camera_seed.weight))
+        self.assertTrue(torch.equal(model.hr_steps,original.hr_steps))
+        logits=model.classify_angle(torch.rand(2,3,128,128))
+        self.assertEqual(tuple(logits.shape),(2,20))
+        torch.nn.functional.cross_entropy(logits,torch.tensor([0,3])).backward()
+        self.assertGreater(float(model.angle_head[-1].weight.grad.abs().sum()),0)
+        t=torch.full((1,4,64,64),-1.);t[:,:,8:48,8:24]=1.
+        wrong=torch.full_like(t,-1.);wrong[:,:,8:48,40:56]=1.
+        self.assertTrue(labelled_angle_accuracy(t,wrong,t))
+        self.assertFalse(labelled_angle_accuracy(t,t,t))
+        self.assertGreater(float(labelled_angle_loss(t,t,t)),float(labelled_angle_loss(t,wrong,t)))
+    def test_real_reference_pose_uses_manual_annotation(self):
+        from photo.data_v5 import real_tensors
+        from cs_angle_labels import angle
+        rows=self.photo_rows(2)
+        rows[0]['angle_index']=0;rows[1]['angle_index']=3
+        _,poses,_,_=real_tensors((rows,rows[0],False),'cpu')
+        self.assertTrue(torch.equal(poses[0,0],pose_features((0,0),True)))
+        self.assertTrue(torch.equal(poses[0,1],pose_features((180,0),True)))
+        self.assertIsNone(angle({'angle_index':True}))
