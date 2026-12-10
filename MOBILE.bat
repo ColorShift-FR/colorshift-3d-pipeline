@@ -7,5 +7,5 @@ if not exist ".venv\Scripts\python.exe" (
   exit /b 2
 )
 echo ColorShift Mobile - serveur prive independant de l'entrainement.
-".venv\Scripts\python.exe" -u "moteur\mobile\server.py"
+".venv\Scripts\python.exe" -u "moteur\mobile\launcher.py"
 if errorlevel 1 pause
