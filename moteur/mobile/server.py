@@ -1,0 +1,202 @@
+"""Private local mobile workshop. Expose only via a private HTTPS Tailscale Serve.
+No shell execution, uploads, public binding or access to arbitrary paths.
+"""
+import argparse, hashlib, hmac, io, json, os, re, secrets, time
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import SimpleCookie
+from urllib.parse import urlsplit, parse_qs
+from PIL import Image, ImageOps
+
+ENGINE=Path(__file__).resolve().parents[1]
+LOCAL=ENGINE.parent/'local'
+ASSETS=Path(__file__).resolve().parent
+ID=re.compile(r'commons-[1-9][0-9]{0,20}\Z')
+HEX=re.compile(r'[a-f0-9]{64}\Z')
+REASONS={'incomplete','wrong_model','bad_mask','blurry','multiple_vehicles','other'}
+VIEW_REASONS={'blurry','same_angle','wrong_angle','wrong_model','missing_details','bad_mask','other'}
+
+def read_json(path,default):
+    try:return json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError,ValueError):return default
+
+def atomic_json(path,obj):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    tmp=path.with_name(path.name+'.'+secrets.token_hex(8)+'.tmp')
+    try:
+        tmp.write_text(json.dumps(obj,ensure_ascii=False,allow_nan=False),encoding='utf-8')
+        os.replace(tmp,path)
+    finally:tmp.unlink(missing_ok=True)
+
+def safe_file(root,name):
+    if not isinstance(name,str) or not name or Path(name).name!=name:return None
+    p=(root/name).resolve()
+    return p if p.is_relative_to(root.resolve()) and p.is_file() else None
+
+def digest(data):return hashlib.sha256(data).hexdigest()
+
+class Store:
+    def __init__(self,local=LOCAL):
+        self.local=local
+        self.cache=local/'carimages'/'learning-cache'
+        self.preview=local/'apprentissage'
+        self.reviews=local/'mobile'/'reviews'
+        self.feedback=local/'mobile'/'feedback'
+    def records(self):
+        state=read_json(self.local/'v4-auto'/'collection.json',{})
+        return {r['id']:r for r in state.get('records',[]) if isinstance(r,dict)
+                and isinstance(r.get('id'),str) and ID.fullmatch(r['id'])}
+    def decision(self,ident):
+        if not ID.fullmatch(ident):return {}
+        return read_json(self.reviews/(ident+'.json'),{})
+    def reference_list(self,offset=0,limit=20,mode='pending'):
+        rows=[]
+        for ident,r in reversed(list(self.records().items())):
+            review=self.decision(ident)
+            decision=review.get('decision','pending')
+            if mode!='all' and decision!=mode:continue
+            q=r.get('weak_mask_quality',{})
+            rows.append(dict(id=ident,group=r.get('group',''),title=r.get('title',''),
+                author=r.get('author',''),license=r.get('license',''),provider=r.get('provider',''),
+                source_page=r.get('source_page','') if str(r.get('source_page','')).startswith('https://commons.wikimedia.org/') else '',
+                resolution=q.get('target_resolution',256),split=r.get('split',''),
+                mask_review=r.get('mask_review',''),decision=decision,reason=review.get('reason','')))
+        return dict(total=len(rows),items=rows[offset:offset+limit],offset=offset)
+    def thumbnail(self,ident,original=False):
+        if not ID.fullmatch(ident):return None
+        r=self.records().get(ident)
+        if not r:return None
+        p=safe_file(self.cache,r.get('file' if original else 'weak_mask'))
+        if not p:return None
+        with Image.open(p) as im:
+            im=ImageOps.exif_transpose(im).convert('RGBA')
+            im.thumbnail((640,640),Image.Resampling.LANCZOS)
+            bg=Image.new('RGBA',im.size,(45,50,59,255));bg.alpha_composite(im)
+            out=io.BytesIO();bg.convert('RGB').save(out,format='JPEG',quality=84)
+            return out.getvalue()
+    def review(self,ident,decision,reason):
+        if not isinstance(ident,str) or not ID.fullmatch(ident) or decision not in ('accepted','rejected','pending'):raise ValueError('Décision invalide')
+        r=self.records().get(ident)
+        if not r:raise ValueError('Référence inconnue')
+        if decision=='rejected' and reason not in REASONS:raise ValueError('Motif requis')
+        record=dict(id=ident,decision=decision,reason=reason if decision=='rejected' else '',
+                    sha256=r.get('sha256',''),updated=time.time())
+        atomic_json(self.reviews/(ident+'.json'),record)
+        return record
+    def preview_id(self):
+        p=safe_file(self.preview,'index.html')
+        return digest(p.read_bytes()) if p else None
+    def report(self,view,reason,preview_id):
+        if type(view) is not int or not 1<=view<=20 or reason not in VIEW_REASONS:raise ValueError('Signalement invalide')
+        if not isinstance(preview_id,str) or not HEX.fullmatch(preview_id) or self.preview_id()!=preview_id:
+            raise ValueError('Aperçu actualisé : rechargez avant de signaler')
+        ident=secrets.token_hex(16)
+        atomic_json(self.feedback/(ident+'.json'),dict(preview_id=preview_id,view=view,reason=reason,updated=time.time()))
+        return {'saved':True}
+    def status(self):
+        s=read_json(self.local/'training-dashboard.json',{})
+        report=read_json(self.local/'v6-2k-weights'/'report.json',{})
+        # Only named aggregate fields; never expose local paths, raw logs or secrets.
+        d=s.get('data',{});m=report.get('metrics',{})
+        keys=('status','phase','stage','cycle','batch','batches','weak_photos','weak_models',
+              'weak_validation','photo_gate','photo_hr_2k_steps','photo_pose_accuracy','train_loss','validation_loss')
+        metrics=('metrics_version','heldout_loss','diversity','detail','texture_ratio','iou','rgb_error',
+                 'pose_accuracy','hr_2k_steps','hr_val_count','hr_loss','hr_baseline','lpips','dino','passed_fraction')
+        return dict(data={k:d[k] for k in keys if k in d},metrics={k:m[k] for k in metrics if k in m},
+                    updated=s.get('updated'),age=max(0,int(time.time()-(self.local/'training-dashboard.json').stat().st_mtime)) if (self.local/'training-dashboard.json').is_file() else None,
+                    photo_ready=bool(report.get('photo_ready')),preview_id=self.preview_id(),
+                    has_2k=bool(safe_file(self.preview,'photo-2k.png')),has_mesh=bool(safe_file(self.preview,'brouillon.glb')))
+
+class Handler(BaseHTTPRequestHandler):
+    server_version='ColorShiftMobile/1'
+    def setup(self):
+        super().setup();self.connection.settimeout(20)
+    def log_message(self,fmt,*args):pass  # No credentials or private URLs in access logs.
+    def host(self):
+        h=self.headers.get('Host','').lower()
+        if h in ('127.0.0.1:'+str(self.server.server_port),'localhost:'+str(self.server.server_port)):return h
+        return h if re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+\.ts\.net(?::443)?',h) else ''
+    def authenticated(self):
+        try:
+            jar=SimpleCookie(self.headers.get('Cookie',''))
+            return hmac.compare_digest(jar['cs_session'].value,self.server.session)
+        except (KeyError,ValueError):return False
+    def send_data(self,status,data,mime='application/json; charset=utf-8',cookie=None,preview=False):
+        if not isinstance(data,bytes):data=json.dumps(data,ensure_ascii=False,allow_nan=False).encode()
+        self.send_response(status)
+        self.send_header('Content-Type',mime)
+        self.send_header('Content-Length',str(len(data)))
+        self.send_header('Cache-Control','no-store')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Referrer-Policy','no-referrer')
+        self.send_header('X-Frame-Options','SAMEORIGIN' if preview else 'DENY')
+        self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self'"+(" 'unsafe-inline'" if preview else "")+"; style-src 'self'"+(" 'unsafe-inline'" if preview else "")+"; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-src 'self'; frame-ancestors "+("'self'" if preview else "'none'")+"; base-uri 'none'; form-action 'self'")
+        if cookie:self.send_header('Set-Cookie',cookie)
+        self.end_headers();self.wfile.write(data)
+    def error(self,status,message):self.send_data(status,{'error':message})
+    def do_GET(self):
+        try:
+            if not self.host():return self.error(403,'Hôte interdit')
+            url=urlsplit(self.path);path=url.path
+            static={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/manifest.webmanifest':'manifest.webmanifest','/icon.svg':'icon.svg'}
+            types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.webmanifest':'application/manifest+json','.svg':'image/svg+xml'}
+            if path in static:
+                p=ASSETS/static[path]
+                return self.send_data(200,p.read_bytes(),types[p.suffix])
+            if not self.authenticated():return self.error(401,'Connexion requise')
+            store=self.server.store
+            if path=='/api/status':return self.send_data(200,store.status())
+            if path=='/api/references':
+                q=parse_qs(url.query);offset=max(0,min(100000,int(q.get('offset',['0'])[0])))
+                mode=q.get('mode',['pending'])[0]
+                if mode not in ('all','pending','accepted','rejected'):raise ValueError('Filtre invalide')
+                return self.send_data(200,store.reference_list(offset,20,mode))
+            if path.startswith('/api/thumb/'):
+                ident=path.removeprefix('/api/thumb/')
+                data=store.thumbnail(ident,parse_qs(url.query).get('original')==['1'])
+                return self.send_data(200,data,'image/jpeg') if data else self.error(404,'Image indisponible')
+            if path in ('/preview/index.html','/preview/photo-2k.png','/preview/brouillon.glb'):
+                name=path.rsplit('/',1)[1];p=safe_file(store.preview,name)
+                if not p:return self.error(404,'Aperçu indisponible')
+                mime={'index.html':'text/html; charset=utf-8','photo-2k.png':'image/png','brouillon.glb':'model/gltf-binary'}[name]
+                return self.send_data(200,p.read_bytes(),mime,preview=True)
+            return self.error(404,'Page inconnue')
+        except (ValueError,TypeError):self.error(400,'Requête invalide')
+        except OSError:self.error(503,'Données momentanément indisponibles')
+    def do_POST(self):
+        try:
+            host=self.host()
+            if not host or self.headers.get('Origin') not in ('https://'+host,'http://'+host if not host.endswith('.ts.net') and '.ts.net:' not in host else '') or self.headers.get('X-CS-Request')!='1':
+                return self.error(403,'Origine interdite')
+            if self.headers.get('Content-Type','').split(';')[0]!='application/json':return self.error(415,'JSON requis')
+            size=int(self.headers.get('Content-Length','0'))
+            if not 0<size<=4096:return self.error(400,'Taille invalide')
+            data=json.loads(self.rfile.read(size))
+            if not isinstance(data,dict):raise ValueError('JSON invalide')
+            if self.path=='/api/login':
+                password=data.get('password')
+                if not isinstance(password,str) or not hmac.compare_digest(password,self.server.password):
+                    time.sleep(.75);return self.error(401,'Code incorrect')
+                secure='; Secure' if '.ts.net' in host else ''
+                return self.send_data(200,{'ok':True},cookie='cs_session='+self.server.session+'; Path=/; HttpOnly; SameSite=Strict'+secure)
+            if not self.authenticated():return self.error(401,'Connexion requise')
+            if self.path=='/api/logout':
+                self.server.session=secrets.token_urlsafe(32)
+                return self.send_data(200,{'ok':True},cookie='cs_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0')
+            if self.path=='/api/review':return self.send_data(200,self.server.store.review(data.get('id'),data.get('decision'),data.get('reason')))
+            if self.path=='/api/feedback':return self.send_data(200,self.server.store.report(data.get('view'),data.get('reason'),data.get('preview_id')))
+            return self.error(404,'Action inconnue')
+        except (ValueError,TypeError):self.error(400,'Action invalide ou aperçu périmé')
+        except OSError:self.error(503,'Écriture locale indisponible')
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('--port',type=int,default=8765);a=p.parse_args()
+    server=ThreadingHTTPServer(('127.0.0.1',a.port),Handler)
+    server.store=Store();server.password=secrets.token_urlsafe(18);server.session=secrets.token_urlsafe(32)
+    print('ColorShift Mobile : http://127.0.0.1:'+str(a.port),flush=True)
+    print('Code de connexion (privé, valable pour cette session) : '+server.password,flush=True)
+    print('Accès distant : Tailscale Serve uniquement. Ne pas utiliser Funnel.',flush=True)
+    try:server.serve_forever()
+    except KeyboardInterrupt:pass
+    finally:server.server_close()
+if __name__=='__main__':main()
