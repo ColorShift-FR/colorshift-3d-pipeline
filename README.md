@@ -3,7 +3,9 @@
 **Trois commandes à la racine :**
 - `DEMARRER.bat` : génération complète, références → 20 vues → 3D.
 - `MISE_A_JOUR.bat` : synchronisation GitHub.
-- `ENTRAINER.bat` : collecte aléatoire et apprentissage des deux IA, avec atelier visuel.
+- `ENTRAINER.bat` : collecte et apprentissage des deux IA, avec atelier visuel.
+
+**Option mobile :** `MOBILE.bat` ouvre l'atelier privé iPhone, dans une fenêtre séparée. [Configuration et sécurité](documentation/MOBILE.md).
 
 ## Où trouver quoi
 
