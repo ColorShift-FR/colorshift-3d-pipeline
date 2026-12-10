@@ -109,14 +109,22 @@ class Store:
         return read_json(self.reviews/(ident+'.json'),{})
     def reference_pilot(self):
         d=read_pilot(self.local/'mobile'/'reference-pilot.json')
-        rows=self.records();items=[]
+        rows=self.records();items=[];waiting=[]
+        done={x.get('id') for x in d.get('items',[]) if isinstance(x,dict)}
         for item in d.get('items',[])[:PILOT_LIMIT]:
             if not isinstance(item,dict):continue
             row=rows.get(item.get('id'))
             if not row or row.get('sha256')!=item.get('sha256') or row.get('weak_mask_sha256')!=item.get('mask_sha256'):continue
             if self.decision(row['id']).get('decision')=='rejected':continue
             items.append({**{k:item.get(k) for k in ('id','decision','reason','angle','candidate_angle','mirror_agrees','angle_margin','quality_margin')},'group':row.get('group',''),'title':row.get('title',''),'manual_angle':read_label(self.angle_labels,row),'manual_decision':self.decision(row['id']).get('decision','pending')})
-        return {'phase':d.get('phase','NOT_STARTED'),'error':d.get('error'),'failed_phase':d.get('failed_phase'),'files_done':d.get('files_done',0),'current_file':d.get('current_file',''),'updated':d.get('updated'),'total':min(PILOT_LIMIT,len(d.get('selection',[]))),'items':items,'angle_options':angle_options()}
+        for sel in d.get('selection',[])[:PILOT_LIMIT]:
+            if not isinstance(sel,dict) or sel.get('id') in done:continue
+            row=rows.get(sel.get('id'))
+            if not row or row.get('sha256')!=sel.get('sha256') or row.get('weak_mask_sha256')!=sel.get('mask_sha256'):continue
+            manual=self.decision(row['id']).get('decision','pending')
+            if manual=='rejected':continue
+            waiting.append(dict(id=row['id'],group=row.get('group',''),title=row.get('title',''),decision='waiting',reason='not_analysed',angle=None,manual_angle=read_label(self.angle_labels,row),manual_decision=manual))
+        return {'waiting':waiting,'phase':d.get('phase','NOT_STARTED'),'error':d.get('error'),'failed_phase':d.get('failed_phase'),'files_done':d.get('files_done',0),'current_file':d.get('current_file',''),'updated':d.get('updated'),'total':min(PILOT_LIMIT,len(d.get('selection',[]))),'items':items,'angle_options':angle_options()}
     def reference_list(self,offset=0,limit=20,mode='pending'):
         rows=[]
         for ident,r in reversed(list(self.records().items())):
