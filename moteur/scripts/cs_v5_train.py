@@ -327,11 +327,18 @@ def main():
             dashboard(sync=False,status='RUNNING',phase='CORPUS',cycle=cycle+1,batch=0,batches=0,wait_seconds=0,
                       collection_candidates_done=0,collection_candidates_total=0,collection_accepted=0)
             # Read only fully committed reference records. The CPU collector owns all writes.
-            rows=valid_records(read_state())
+            active_collection=collector.ensure()
+            # Windows may briefly lock a file during the collector's atomic replacement.
+            for attempt in range(5):
+                try:
+                    rows=valid_records(read_state());break
+                except (OSError,ValueError):
+                    if attempt==4:raise
+                    time.sleep(.05)
             status='LOCAL_REHEARSAL'
             try:
                 progress=json.loads(COLLECTION_STATUS.read_text(encoding='utf-8'))
-                if progress.get('run_id')==os.environ.get('CS_WORKER_RUN_ID','') and collector.proc.poll() is None:
+                if progress.get('run_id')==os.environ.get('CS_WORKER_RUN_ID','') and active_collection:
                     status=progress.get('status','LOCAL_REHEARSAL')
             except (OSError,ValueError,AttributeError):pass
             print(f'Collecte CPU parallele : {status} ; {len(rows)} photos locales.',flush=True)
@@ -491,5 +498,5 @@ def main():
                 dashboard(sync=False,phase='BETWEEN_CYCLES',wait_seconds=max(0,math.ceil(deadline-time.monotonic())),
                           collection_retry_seconds=0)
                 time.sleep(min(2,max(0,deadline-time.monotonic())))
-    dashboard(force=True,status='COMPLETE',phase='FINISHED');return 0
+    dashboard_update(force=True,status='COMPLETE',phase='FINISHED');return 0
 if __name__=='__main__':raise SystemExit(main())
