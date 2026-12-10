@@ -14,7 +14,7 @@ NAMES={0:'Avant',45:'Trois-quarts avant gauche',60:'Trois-quarts avant gauche',
 ID=re.compile(r'commons-[1-9][0-9]{0,20}\Z')
 HASH=re.compile(r'[a-f0-9]{64}\Z')
 def options():
-    return [{'index':i,'az':a,'el':e,'label':f'{('Dessus' if e==90 else NAMES[a])} · {a}° / hauteur {e}°'} for i,(a,e) in enumerate(VIEWS)]
+    return [{'index':i,'az':a,'el':e,'label':f"{('Dessus' if e==90 else NAMES[a])} · {a}° / hauteur {e}°"} for i,(a,e) in enumerate(VIEWS)]
 def valid_index(value):
     return type(value) is int and 0<=value<len(VIEWS)
 def read_label(root,row):
