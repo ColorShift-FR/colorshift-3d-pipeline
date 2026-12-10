@@ -12,7 +12,7 @@ from cs_v4_train import clone,Vehicles,score
 from cs_models import VIEWS
 from model3d.network import MeshV3
 from photo.network_v5 import PhotoV5,all_views9 as all_views,VERSION
-from photo.losses_v5 import appearance,angle_loss,view_quality9 as view_quality,target_quality,pose_accuracy,labelled_angle_loss,labelled_angle_accuracy
+from photo.losses_v5 import appearance,angle_loss,view_quality9 as view_quality,target_quality,pose_accuracy,labelled_angle_loss,labelled_angle_accuracy,calibrated_geometry_loss
 from cs_angle_labels import VIEWS as LABEL_VIEWS,attach_labels,valid_index,distant_indices,angle
 from photo.refine_2k import patch_loss,render_2k
 from photo.perceptual_v5 import load_perceptual
@@ -27,7 +27,7 @@ ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'v6-2k-weights'
 LEGACY=ROOT/'local'/'v5-weights'
 MODE='PHOTO_FIRST_POSE_2K_V6'
-METRICS_VERSION=8
+METRICS_VERSION=9
 ANGLE_LABELS=ROOT/'local'/'mobile'/'angle-labels'
 assert tuple(LEGACY_VIEWS)==LABEL_VIEWS[:20]
 COLLECTION_TIME_BUDGET=90
@@ -49,7 +49,7 @@ class Vehicles9(Vehicles):
         views=torch.stack([image_tensor(safe_path(self.root,row['images'][VIEWS.index(v)])) for v in VIEWS20])
         return refs,poses,views,vox
 
-def calibrated(manifest,row,rng,device,unknown_refs=False):
+def calibrated(manifest,row,rng,device,unknown_refs=False,extra_target=False):
     # Balanced supervision for opposite, quarter-turn and elevation changes.
     pairs={'opposite':[], 'turn':[], 'height':[]}
     for i,(a,e) in enumerate(VIEWS20):
@@ -60,6 +60,9 @@ def calibrated(manifest,row,rng,device,unknown_refs=False):
             elif 45<=delta<=120 and abs(e-f)<=20:pairs['turn'].append((i,j))
             elif e==90 or f==90:pairs['height'].append((i,j))
     targets=list(rng.choice(rng.choice([p for p in pairs.values() if p])))
+    if extra_target:
+        third=[i for i in (8,0,4,2,6) if i not in targets]
+        targets.append(rng.choice(third))
     rng.shuffle(targets)
     ref_indices=rng.sample([j for j in range(9) if j not in targets],rng.choice([2,4]))
     refs=torch.stack([reference(rgba(safe_path(manifest.parent,row['images'][VIEWS.index(VIEWS20[j])]),256)) for j in ref_indices])[None].to(device)
@@ -97,6 +100,7 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
         # Same source, same pixels: learn visible wheels, lights, glazing and
         # exact foreground, not just a plausible average silhouette.
         loss=appearance(raw,low_target[None])+aligned_loss
+    if known and not validation:loss=loss+2*calibrated_geometry_loss(raw,low_target[None])
     metrics=target_quality(raw,low_target[None])
     if known:
         negatives=[k for k,(az,el) in enumerate(VIEWS20) if k!=j and (min((az-VIEWS20[j][0])%360,(VIEWS20[j][0]-az)%360)>=90 or abs(el-VIEWS20[j][1])>=45)]
@@ -108,7 +112,7 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
             else:
                 k=(rng or random).choice(negatives)
                 wrong=model(refs,cameras(device)[None,k:k+1],poses,resolution=128)[0]
-                loss=loss+2*labelled_angle_loss(pred,wrong,low_target[None])
+                loss=loss+4*labelled_angle_loss(pred,wrong,low_target[None])
         if not validation:
             logits=model.classify_angle(reference(low_target)[None])
             loss=loss+.15*F.cross_entropy(logits,torch.tensor([label],device=device))
@@ -132,8 +136,18 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
             elif not validation:loss=loss+hr
     return loss,refs,poses,target,metrics
 @torch.no_grad()
+def calibrated_gallery(manifest,row,device):
+    # All nine target cameras are hidden: use other calibrated viewpoints.
+    others=[v for v in VIEWS if v not in VIEWS20]
+    picks=[others[i] for i in (0,len(others)//2,len(others)-1)]
+    refs=torch.stack([reference(rgba(safe_path(manifest.parent,row['images'][VIEWS.index(v)]),256)) for v in picks])[None].to(device)
+    poses=torch.stack([pose_features(None,True) for v in picks])[None].to(device)
+    target=torch.stack([rgba(safe_path(manifest.parent,row['images'][VIEWS.index(v)]),128) for v in VIEWS20]).to(device)
+    return refs,poses,target
+
+@torch.no_grad()
 def evaluate(model,manifest,rows,held,device,perceptual=None):
-    model.eval();rng=random.Random(519);cal=[];q=[];real=[];photo=[];pose_scores=[]
+    model.eval();rng=random.Random(519);cal=[];q=[];real=[];photo=[];pose_scores=[];gallery_iou=[];top_iou=[];gallery_order=[]
     for row in rows:
         refs,poses,cam,target=calibrated(manifest,row,rng,device)
         pred=model(refs,cam,poses)[0]
@@ -145,6 +159,15 @@ def evaluate(model,manifest,rows,held,device,perceptual=None):
         cal.append(float(appearance(pred,target)+angle_loss(pred,target)))
         a=pose_accuracy(pred,target)
         if a is not None:pose_scores.append(float(a))
+    for row in rows:
+        refs,poses,target=calibrated_gallery(manifest,row,device)
+        pred=all_views(model,refs,poses,resolution=128)[0]
+        pm=pred[:,3]>0;tm=target[:,3]>0
+        scores=(pm&tm).sum((1,2))/(pm|tm).sum((1,2)).clamp_min(1)
+        gallery_iou.append(float(scores.mean()));top_iou.append(float(scores[-1]))
+        cal.append(float(calibrated_geometry_loss(pred,target)))
+        pairs=[(i,(i+1)%8) for i in range(8)]+[(0,4),(2,8),(4,8)]
+        gallery_order.extend(float(a) for i,j in pairs if (a:=pose_accuracy(pred[[i,j]],target[[i,j]])) is not None)
     for ex in held:
         loss,refs,poses,target,m=real_loss(model,ex,device,perceptual,rng,validation=True)
         real.append(float(loss));m['group']=model_group(ex[1]['group']);photo.append(m)
@@ -154,6 +177,7 @@ def evaluate(model,manifest,rows,held,device,perceptual=None):
     hr=[m for m in photo if 'hr_loss' in m]
     labelled=[m for m in photo if 'real_angle_pass' in m]
     return dict(metrics_version=METRICS_VERSION,calibrated_loss=sum(cal)/len(cal),
+                gallery_iou=sum(gallery_iou)/len(gallery_iou),top_iou=sum(top_iou)/len(top_iou),gallery_order=sum(gallery_order)/max(1,len(gallery_order)),
                 pose_accuracy=sum(pose_scores)/max(1,len(pose_scores)),pose_count=len(pose_scores),
                 real_angle_count=len(labelled),real_angle_groups=len({m['group'] for m in labelled}),real_angle_accuracy=mean(labelled,'real_angle_pass'),
                 hr_2k_steps=int(model.hr_steps[2]),hr_val_count=len(hr),hr_val_groups=len({m['group'] for m in hr}),hr_loss=mean(hr,'hr_loss'),hr_baseline=mean(hr,'hr_baseline'),
@@ -164,12 +188,13 @@ def evaluate(model,manifest,rows,held,device,perceptual=None):
                 rgb_error=mean(photo,'rgb_error'),texture_ratio=mean(photo,'texture_ratio'),
                 lpips=mean(photo,'lpips'),dino=mean(photo,'dino'))
 def objective(m):
-    return (2*m['calibrated_loss']+2*m['heldout_loss'] if m['heldout_loss'] is not None else 2*m['calibrated_loss'])+2*(1-m['passed_fraction'])+2*(1-m['pose_accuracy'])+(m['hr_loss'] or 0.)+.5*(m['hr_2k_steps']==0)+(2*(1-m['real_angle_accuracy']) if m.get('real_angle_accuracy') is not None else 0.)
+    return (2*m['calibrated_loss']+2*m['heldout_loss'] if m['heldout_loss'] is not None else 2*m['calibrated_loss'])+2*(1-m['passed_fraction'])+2*(1-m['pose_accuracy'])+3*(1-m.get('gallery_order',0))+2*(1-m.get('top_iou',0))+2*(1-m.get('gallery_iou',0))+(m['hr_loss'] or 0.)+.5*(m['hr_2k_steps']==0)+(2*(1-m['real_angle_accuracy']) if m.get('real_angle_accuracy') is not None else 0.)
 def ready(m):
     # Provisional proxy thresholds: not a claim of photorealism or identity.
     return (m.get('metrics_version')==METRICS_VERSION and m['heldout_groups']>=2
             and m['heldout_loss'] is not None and m['heldout_loss']<=.85
             and m['passed_fraction']>=.8 and m['diversity']>=.05 and m['detail']>=.015
+            and m.get('gallery_iou',0)>=.65 and m.get('top_iou',0)>=.60 and m.get('gallery_order',0)>=.80
             and m.get('pose_count',0)>=4 and m.get('pose_accuracy',0)>=.8
             and m.get('real_angle_count',0)>=4 and m.get('real_angle_groups',0)>=2
             and m.get('real_angle_accuracy') is not None and m['real_angle_accuracy']>=.75
@@ -193,7 +218,7 @@ def load_photo(path,ds,device):
         old=torch.load(LEGACY/'working.pt',map_location='cpu',weights_only=True)
         if old.get('version')==5 and old.get('dataset')==ds and old.get('origin')=='COLORSHIFT_RANDOM_INIT':
             missing,unexpected=model.load_state_dict(old['weights'],strict=False)
-            if unexpected or any(not k.startswith(('view_embed.','view_cond.','view_seed.','hr_stages.','hr_steps','angle_head.','top_')) for k in missing):raise ValueError('Unsafe V5 migration')
+            if unexpected or any(not k.startswith(('view_embed.','view_cond.','view_seed.','hr_stages.','hr_steps','angle_head.','top_','geometry.','geometry_mix.')) for k in missing):raise ValueError('Unsafe V5 migration')
             print('Poids V5 transferes ; nouveaux etages et validation 2K a apprendre.',flush=True)
     return model.to(device),0
 def preview(model,mesh,ex,manifest,row,device,status):
@@ -203,7 +228,7 @@ def preview(model,mesh,ex,manifest,row,device,status):
             if not held:target=None;status+=' — auto-reconstruction visible (pas une validation)'
         else:
             refs,poses,cam,targets=calibrated(manifest,row,random.Random(42),device);target=targets[0];meta=[];name='Véhicule procédural fictif'
-        status+=' — apprentissage 512/1024/2048 : '+str(model.hr_steps.tolist())+' exercices ; 9 perspectives ; grille native 256 px'
+        status+=' — apprentissage 512/1024/2048 : '+str(model.hr_steps.tolist())+' exercices ; 9 perspectives ; volume interne + grille native 256 px'
         hr_example=None
         if int(model.hr_steps[2])>0:
             with torch.no_grad():
@@ -311,12 +336,16 @@ def main():
                 ex=annotated[(i//6)%len(annotated)] if annotated and (i//3)%2==0 else pool[(i//6)%len(pool)]
                 loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng);hr_level=m['hr_level'];kind='photo reelle cachee' if ex[2] else 'auto-reconstruction visible'
             else:
-                refs,poses,cam,target=calibrated(manifest,tasks[i%len(tasks)],rng,device,unknown_refs=(i%2==0))
+                row=tasks[i%len(tasks)]
+                refs,poses,cam,target=calibrated(manifest,row,rng,device,unknown_refs=(i%2==0),extra_target=True)
                 pred=model(refs,cam,poses)[0]
                 local_indices=(cam[0,:,None]-cameras(device)[None]).square().sum(-1).argmin(-1)
                 indices=torch.tensor([LABEL_VIEWS.index(VIEWS20[int(k)]) for k in local_indices],device=device)
                 logits=model.classify_angle(torch.stack([reference(t) for t in target]))
-                loss=appearance(pred,target)+4*angle_loss(pred,target)+.15*F.cross_entropy(logits,indices);kind='angles calibres + anti-collapse'
+                import numpy as np
+                occupancy=torch.from_numpy(np.load(safe_path(manifest.parent,row['occupancy']),allow_pickle=False)).float()[None].to(device)
+                geom=model.geometry_loss(refs,poses,occupancy)
+                loss=appearance(pred,target)+4*calibrated_geometry_loss(pred,target)+3*geom+.25*F.cross_entropy(logits,indices);kind='volume + 3 angles calibres'
             if not torch.isfinite(loss):raise ValueError('Nonfinite V5 loss')
             loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step()
             if hr_level:model.hr_steps[:hr_level]+=1
