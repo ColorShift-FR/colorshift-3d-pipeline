@@ -6,7 +6,7 @@ from pathlib import Path
 # corpus), 90 = vehicle left (+Y). Elevations are approximate.
 VIEWS=((0,0),(60,0),(120,0),(180,0),(240,0),(300,0),
        (0,20),(60,20),(120,20),(180,20),(240,20),(300,20),
-       (0,45),(180,45),(90,0),(270,0),(45,20),(135,20),(225,20),(315,20))
+       (0,45),(180,45),(90,0),(270,0),(45,20),(135,20),(225,20),(315,20),(0,90))
 NAMES={0:'Avant',45:'Trois-quarts avant gauche',60:'Trois-quarts avant gauche',
        90:'Profil gauche',120:'Trois-quarts arrière gauche',135:'Trois-quarts arrière gauche',
        180:'Arrière',225:'Trois-quarts arrière droit',240:'Trois-quarts arrière droit',
@@ -14,7 +14,7 @@ NAMES={0:'Avant',45:'Trois-quarts avant gauche',60:'Trois-quarts avant gauche',
 ID=re.compile(r'commons-[1-9][0-9]{0,20}\Z')
 HASH=re.compile(r'[a-f0-9]{64}\Z')
 def options():
-    return [{'index':i,'az':a,'el':e,'label':f'{NAMES[a]} · {a}° / hauteur {e}°'} for i,(a,e) in enumerate(VIEWS)]
+    return [{'index':i,'az':a,'el':e,'label':f'{('Dessus' if e==90 else NAMES[a])} · {a}° / hauteur {e}°'} for i,(a,e) in enumerate(VIEWS)]
 def valid_index(value):
     return type(value) is int and 0<=value<len(VIEWS)
 def read_label(root,row):
