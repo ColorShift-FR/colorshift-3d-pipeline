@@ -20,6 +20,7 @@ class PhotoV5(nn.Module):
         nn.init.zeros_(self.view_cond.weight);nn.init.zeros_(self.view_seed.weight)
         self.hr_stages=nn.ModuleList([RefineStage() for _ in range(3)])
         self.register_buffer('hr_steps',torch.zeros(3,dtype=torch.long))
+        self.register_buffer('joint_hr_steps',torch.zeros(3,dtype=torch.long))
         self.encoder=nn.Sequential(nn.Conv2d(3,24,5,2,2),nn.GroupNorm(8,24),nn.SiLU(),
             nn.Conv2d(24,48,3,2,1),nn.GroupNorm(8,48),nn.SiLU(),
             nn.Conv2d(48,64,3,2,1),nn.GroupNorm(8,64),nn.SiLU())
@@ -67,7 +68,7 @@ class PhotoV5(nn.Module):
         new_keys={k for k in self.state_dict() if k.startswith('top_')}
         geometry_keys={k for k in self.state_dict() if k.startswith(('geometry.','geometry_mix.'))}
         observed_keys={k for k in self.state_dict() if k.startswith('observed_head.')}
-        expansion={k for k in self.state_dict() if k.startswith(('detail_encoder.','capacity_decoder.','geometry.detail.')) or (k.startswith('hr_stages.') and '.capacity.' in k)}
+        expansion={k for k in self.state_dict() if k=='joint_hr_steps' or k.startswith(('detail_encoder.','capacity_decoder.','geometry.detail.')) or (k.startswith('hr_stages.') and '.capacity.' in k)}
         allowed=[a|b|c|d for a in (set(),head_keys,new_keys,head_keys|new_keys) for b in (set(),geometry_keys) for c in (set(),observed_keys) for d in (set(),expansion)]
         if unexpected or set(missing) not in allowed:raise ValueError('Incompatible Photo V6 checkpoint')
         return bool(missing)
