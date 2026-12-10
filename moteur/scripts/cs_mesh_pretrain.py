@@ -16,21 +16,21 @@ def calibrated_sample(root,row,device):
         raise ValueError('Invalid calibrated occupancy')
     return views,torch.from_numpy(vox.astype(np.float32))[None].to(device)
 
-def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=None):
+def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=None,expert=False):
     """Bounded training on true paired synthetic images/occupancy only.
     Keep a separate checkpoint; do not make a release or publish a GLB.
     """
     train=prior['train'];val=prior['validation']
     if not train or not val or budget<1:raise ValueError('Empty calibrated split or invalid budget')
     path=folder/'mesh9-calibrated.pt'
-    model=MeshV3(view_count=9).to(device)
+    model=MeshV3(view_count=9,expert=expert).to(device)
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4)
     seen=0
     if path.is_file():
         c=torch.load(path,map_location='cpu',weights_only=True)
         if c.get('dataset')!=ds or c.get('version')!=version or c.get('stage')!='mesh_calibrated':
             raise ValueError('Incompatible calibrated checkpoint')
-        model.load_state_dict(c['weights'])
+        model.load_compatible(c['weights'])
         restore_optim(model,opt,c.get('optimizer'))
         seen=int(c.get('steps',0));del c
     else:
@@ -40,7 +40,7 @@ def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=Non
             if not p.is_file():continue
             c=torch.load(p,map_location='cpu',weights_only=True)
             if c.get('dataset')==ds and c.get('version')==version and c.get('stage')=='mesh':
-                model.load_state_dict(c['weights'])
+                model.load_compatible(c['weights'])
                 del c
                 break
             del c
@@ -64,4 +64,4 @@ def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=Non
     info=dict(version=version,dataset=ds,stage='mesh_calibrated',origin='COLORSHIFT_RANDOM_INIT',weights=clone(model),
               optimizer=pack_optim(model,opt),cycle=cycle,steps=seen+count,validation_iou=iou)
     atomic_torch(path,info)
-    return dict(steps=seen+count,validation_iou=iou,validation_count=len(scores),cycle=cycle)
+    return dict(steps=seen+count,validation_iou=iou,validation_count=len(scores),cycle=cycle,parameters=sum(p.numel() for p in model.parameters()))
