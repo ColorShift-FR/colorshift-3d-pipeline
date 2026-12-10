@@ -325,12 +325,13 @@ def main():
             print('Sauvegarde avant V11 : '+name,flush=True)
     resume_state={}
     # Preserve the last compact working checkpoint before expanding parameters.
-    source=WEIGHTS/'working.pt';dest=WEIGHTS/'pre-v13'/'working.pt'
-    if source.is_file() and not dest.exists():
-        old=torch.load(source,map_location='cpu',weights_only=True)
-        compact=not any(k.startswith('expert.') for k in old.get('weights',{}));del old
-        if compact:
-            dest.parent.mkdir(parents=True,exist_ok=True);tmp=dest.with_suffix('.tmp');shutil.copyfile(source,tmp);tmp.replace(dest)
+    for name in ('working.pt','photo.pt','mesh9-calibrated.pt','mesh9-working.pt','mesh9.pt'):
+        source=WEIGHTS/name;dest=WEIGHTS/'pre-v13'/name
+        if source.is_file() and not dest.exists():
+            old=torch.load(source,map_location='cpu',weights_only=True)
+            compact=not any(k.startswith('expert.') for k in old.get('weights',{}));del old
+            if compact:
+                dest.parent.mkdir(parents=True,exist_ok=True);tmp=dest.with_suffix('.tmp');shutil.copyfile(source,tmp);tmp.replace(dest)
     model,cycle=load_photo(WEIGHTS/'working.pt',ds,device,resume_state=resume_state,expert=True)
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4);run=0
     teacher_updates=resume_state.pop('teacher_updates',0)
