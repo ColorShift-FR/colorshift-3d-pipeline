@@ -12,7 +12,7 @@ from cs_v4_train import clone,Vehicles,score
 from cs_models import VIEWS
 from model3d.network import MeshV3
 from photo.network_v5 import PhotoV5,all_views9 as all_views,VERSION
-from photo.losses_v5 import appearance,angle_loss,view_quality9 as view_quality,target_quality,pose_accuracy,labelled_angle_loss,labelled_angle_accuracy,calibrated_geometry_loss,detail_fidelity,observed_detail_score
+from photo.losses_v5 import appearance,angle_loss,view_quality9 as view_quality,target_quality,pose_accuracy,labelled_angle_loss,labelled_angle_accuracy,calibrated_geometry_loss,detail_fidelity,observed_detail_score,photographic_loss,photographic_components,paired_view_structure
 from cs_angle_labels import VIEWS as LABEL_VIEWS,attach_labels,valid_index,distant_indices,angle,training_label
 from photo.refine_2k import patch_loss,render_2k
 from photo.perceptual_v5 import load_perceptual
@@ -38,7 +38,7 @@ ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'v6-2k-weights'
 LEGACY=ROOT/'local'/'v5-weights'
 MODE='PHOTO_FIRST_POSE_2K_V6'
-METRICS_VERSION=14
+METRICS_VERSION=15
 ANGLE_LABELS=ROOT/'local'/'mobile'/'angle-labels'
 assert tuple(LEGACY_VIEWS)==LABEL_VIEWS[:20]
 COLLECTION_TIME_BUDGET=90
@@ -101,7 +101,7 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False,prepared
         observed_input=F.interpolate(target[None],size=(512,512),mode='area' if target.shape[-1]>=512 else 'bilinear',**({} if target.shape[-1]>=512 else {'align_corners':False}))[0].to(device)
         observed=model.reconstruct_observed(reference(observed_input)[None],resolution=resolution) if native else model.reconstruct_observed(reference(observed_input)[None])
         loss=appearance(observed,low_target[None])
-        if native:loss=loss+1.5*detail_fidelity(observed,low_target[None])
+        if native:loss=loss+photographic_loss(observed,low_target[None])
         if perceptual is not None:
             lp,sim=perceptual(F.interpolate(observed,size=low_target.shape[-2:],mode='bilinear',align_corners=False),low_target[None]);loss=loss+.25*lp+.2*(1-sim)
         level=0
@@ -135,9 +135,14 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False,prepared
         loss=appearance(raw,low_target[None])+aligned_loss
     if manual and not validation:loss=loss+2*calibrated_geometry_loss(raw,low_target[None])
     if native and not validation:
-        loss=loss+(1.0*detail_fidelity(p,t) if held else 1.5*detail_fidelity(raw,low_target[None]))
+        # Hidden views can differ in exact camera, lighting or trim; do not
+        # overfit a pixel correspondence that has not been established.
+        loss=loss+(.65*photographic_loss(p,t) if held else photographic_loss(raw,low_target[None]))
     metrics=target_quality(raw,low_target[None])
-    if validation and manual:metrics['novel_detail_error']=observed_detail_score(p,t)
+    if validation and manual and held and resolution==512:
+        metrics['novel_detail_error']=observed_detail_score(p,t)
+        sharp,structure,deficit=photographic_components(p,t)
+        metrics.update(sharpness_error=float(sharp),structure_error=float(structure),blob_score=float(deficit))
     if manual:
         negatives=[k for k,(az,el) in enumerate(VIEWS20) if k!=j and (min((az-VIEWS20[j][0])%360,(VIEWS20[j][0]-az)%360)>=90 or abs(el-VIEWS20[j][1])>=45)]
         if negatives:
@@ -183,8 +188,8 @@ def calibrated_gallery(manifest,row,device):
     return refs,poses,target
 
 @torch.no_grad()
-def evaluate(model,manifest,rows,held,device,perceptual=None):
-    model.eval();rng=random.Random(519);cal=[];q=[];real=[];photo=[];pose_scores=[];gallery_iou=[];top_iou=[];gallery_order=[];observed_scores=[]
+def evaluate(model,manifest,rows,held,device,perceptual=None,observed_held=()):
+    model.eval();rng=random.Random(519);cal=[];q=[];real=[];photo=[];pose_scores=[];gallery_iou=[];top_iou=[];gallery_order=[];observed_scores=[];observed_quality=[]
     for row in rows:
         refs,poses,cam,target=calibrated(manifest,row,rng,device)
         pred=model(refs,cam,poses)[0]
@@ -208,13 +213,18 @@ def evaluate(model,manifest,rows,held,device,perceptual=None):
     for ex in held:
         loss,refs,poses,target,m=real_loss(model,ex,device,perceptual,rng,validation=True)
         real.append(float(loss));m['group']=model_group(ex[1]['group']);photo.append(m)
-        # The observed-photo task is independently measured on held-out photos.
-        # This is NOT a measure of a novel viewpoint.
-        if target.shape[-1]>=512 and getattr(model,'native_head',None) is not None:
+        q.append(view_quality(all_views(model,refs,poses,chunk=1,resolution=512 if model.native_head is not None else 256)[0]))
+    # Separate held-out same-photo task, including cars without multiview labels.
+    # It measures visible detail only, not the ability to invent new views.
+    if getattr(model,'native_head',None) is not None:
+        for ex in observed_held:
+            target=rgba(Path(ex[1]['target']))
+            if target.shape[-1]<512:continue
             actual=F.interpolate(target[None],size=(512,512),mode='area').to(device)
             observed=model.reconstruct_observed(reference(actual[0])[None],resolution=512)
             observed_scores.append(observed_detail_score(observed,actual))
-        q.append(view_quality(all_views(model,refs,poses,chunk=1,resolution=512 if model.native_head is not None else 256)[0]))
+            sharp,structure,deficit=photographic_components(observed,actual)
+            observed_quality.append(dict(sharpness_error=float(sharp),structure_error=float(structure),blob_score=float(deficit)))
     def mean(rows,key,default=None):
         return sum(x[key] for x in rows)/len(rows) if rows and all(key in x for x in rows) else default
     hr=[m for m in photo if 'hr_loss' in m]
@@ -222,7 +232,9 @@ def evaluate(model,manifest,rows,held,device,perceptual=None):
     detail_scores=[m for m in photo if 'novel_detail_error' in m]
     return dict(metrics_version=METRICS_VERSION,calibrated_loss=sum(cal)/len(cal),
                 observed_detail_error=sum(observed_scores)/len(observed_scores) if observed_scores else None,observed_detail_count=len(observed_scores),
-                novel_detail_error=mean(detail_scores,'novel_detail_error'),
+                novel_detail_error=mean(detail_scores,'novel_detail_error'),novel_detail_count=len(detail_scores),
+                sharpness_error=mean(detail_scores,'sharpness_error'),structure_error=mean(detail_scores,'structure_error'),blob_score=mean(detail_scores,'blob_score'),
+                observed_sharpness_error=mean(observed_quality,'sharpness_error'),observed_structure_error=mean(observed_quality,'structure_error'),observed_blob_score=mean(observed_quality,'blob_score'),
                 gallery_iou=sum(gallery_iou)/len(gallery_iou),top_iou=sum(top_iou)/len(top_iou),gallery_order=sum(gallery_order)/max(1,len(gallery_order)),
                 pose_accuracy=sum(pose_scores)/max(1,len(pose_scores)),pose_count=len(pose_scores),
                 real_angle_count=len(labelled),real_angle_groups=len({m['group'] for m in labelled}),real_angle_accuracy=mean(labelled,'real_angle_pass'),
@@ -236,7 +248,8 @@ def evaluate(model,manifest,rows,held,device,perceptual=None):
 def objective(m):
     observed=m.get('observed_detail_error');novel=m.get('novel_detail_error');texture=m.get('texture_ratio')
     detail_penalty=(3*observed if observed is not None else 0.)+(4*novel if novel is not None else 0.)+(3*abs(math.log(max(.01,texture))) if texture is not None else 0.)
-    return detail_penalty+(2*m['calibrated_loss']+2*m['heldout_loss'] if m['heldout_loss'] is not None else 2*m['calibrated_loss'])+2*(1-m['passed_fraction'])+2*(1-(m.get('intact_gallery_fraction') or 0.))+2*(1-m['pose_accuracy'])+3*(1-m.get('gallery_order',0))+2*(1-m.get('top_iou',0))+2*(1-m.get('gallery_iou',0))+(m['hr_loss'] or 0.)+.5*(m['hr_2k_steps']==0)+(2*(1-m['real_angle_accuracy']) if m.get('real_angle_accuracy') is not None else 0.)
+    quality_penalty=sum(weight*m[key] for key,weight in (('observed_sharpness_error',2),('observed_structure_error',2),('observed_blob_score',2),('sharpness_error',3),('structure_error',3),('blob_score',3)) if m.get(key) is not None)
+    return quality_penalty+detail_penalty+(2*m['calibrated_loss']+2*m['heldout_loss'] if m['heldout_loss'] is not None else 2*m['calibrated_loss'])+2*(1-m['passed_fraction'])+2*(1-(m.get('intact_gallery_fraction') or 0.))+2*(1-m['pose_accuracy'])+3*(1-m.get('gallery_order',0))+2*(1-m.get('top_iou',0))+2*(1-m.get('gallery_iou',0))+(m['hr_loss'] or 0.)+.5*(m['hr_2k_steps']==0)+(2*(1-m['real_angle_accuracy']) if m.get('real_angle_accuracy') is not None else 0.)
 def ready(m):
     # Provisional proxy thresholds: not a claim of photorealism or identity.
     return (m.get('metrics_version')==METRICS_VERSION and m['heldout_groups']>=2
@@ -250,9 +263,13 @@ def ready(m):
             and m.get('hr_loss') is not None and m.get('hr_baseline') is not None and m['hr_loss']<m['hr_baseline']
             and m.get('iou') is not None and m['iou']>=.70
             and m.get('rgb_error') is not None and m['rgb_error']<=.18
-            and m.get('texture_ratio') is not None and .5<=m['texture_ratio']<=2.
-            and m.get('observed_detail_count',0)>=2 and m.get('observed_detail_error') is not None and m['observed_detail_error']<=.45
-            and m.get('novel_detail_error') is not None and m['novel_detail_error']<=.60
+            and m.get('texture_ratio') is not None and .70<=m['texture_ratio']<=1.50
+            and m.get('observed_detail_count',0)>=2 and m.get('observed_detail_error') is not None and m['observed_detail_error']<=.32
+            and m.get('novel_detail_error') is not None and m['novel_detail_error']<=.48
+            and m.get('novel_detail_count',0)>=2
+            and m.get('sharpness_error') is not None and m['sharpness_error']<=.38
+            and m.get('structure_error') is not None and m['structure_error']<=.42
+            and m.get('blob_score') is not None and m['blob_score']<=.35
             and m.get('lpips') is not None and m['lpips']<=.25
             and m.get('dino') is not None and m['dino']>=.75)
 def checkpoint(path,model,ds,cycle,metrics,optim=None):
@@ -361,7 +378,7 @@ def main():
     if restore_optim(model,opt,resume_state.pop('optimizer',None),allow_expansion=True):
         print(f'Etat optimiseur Photo restaure (cycle {cycle}).',flush=True)
     else:print(f'Optimiseur Photo initialise (poids du cycle {cycle} conserves).',flush=True)
-    print(f'Photo V14 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; decodeur natif 512 / raffinement 1024 / 2048.',flush=True)
+    print(f'Photo V15 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; decodeur natif 512 / raffinement 1024 / 2048.',flush=True)
     validation_cache=None
     with Collector(a.budget) as collector, TeacherWorker(), PilotWorker():
         while not a.cycles or run<a.cycles:
@@ -409,6 +426,7 @@ def main():
                 if k<len(unknown):real_schedule.append(unknown[k])
             tr=real_schedule
             val=exercises(rows,'validation',519,12,False)
+            observed_val=self_exercises([r for r in rows if r.get('weak_mask_quality',{}).get('target_resolution',256)>=512],'validation',521,8)
             print(f'References coherentes : {len(hidden)} exercices reels multi-vues TRAIN / {len(val)} VALIDATION ; {len(visible)} reconstructions visibles.',flush=True)
             dashboard(dataset='COLORSHIFT_WEAK_REAL',photo_architecture='POSE_PROGRESSIVE_2048',focus='photo',stage='photo',cycle=cycle,phase='TRAINING',weak_photos=len(rows),weak_validation=sum(r['split']=='validation' for r in rows),weak_test=sum(r['split']=='test' for r in rows),weak_models=len({r['group'] for r in rows}),collection_status=status,collection_retry_seconds=0)
             # Compare on the same held-out exercises each cycle, independently of mesh.
@@ -418,19 +436,20 @@ def main():
             fingerprint=tuple((tuple((r['sha256'],r.get('weak_mask_sha256'),r.get('angle_index')) for r in refs),
                                 target['sha256'],target.get('weak_mask_sha256'),target.get('angle_index'),held)
                                for refs,target,held in val)
+            fingerprint=(fingerprint,tuple((ex[1]['sha256'],ex[1].get('weak_mask_sha256')) for ex in observed_val))
             if best_path.is_file():
                 st=best_path.stat();key=(fingerprint,st.st_size,st.st_mtime_ns)
                 if validation_cache is not None and validation_cache[0]==key:
                     previous=validation_cache[1];cached=True
                 else:
                     dashboard(sync=False,phase='VALIDATION')
-                    best,_=load_photo(best_path,ds,device,expert=True);previous=evaluate(best,manifest,prior['validation'],val,device,perceptual);del best
+                    best,_=load_photo(best_path,ds,device,expert=True);previous=evaluate(best,manifest,prior['validation'],val,device,perceptual,observed_held=observed_val);del best
             model.train();tasks=prior['train'].copy();rng.shuffle(tasks)
             rich_root=WEIGHTS/'mesh-rich-v1';rich=cached_designs(rich_root);rng.shuffle(rich)
-            # Two real exercises per calibrated exercise. Retain geometry practice,
-            # but prioritize actual photographic textures over simplified renders.
+            # Four real exercises per calibrated exercise; at least 16 calibrated
+            # steps per cycle to retain geometry and the nine camera conventions.
             real_pool_size=len(real_schedule)
-            steps=64 if not tr else max(48,3*math.ceil(real_pool_size/2))
+            steps=64 if not tr else max(80,5*math.ceil(real_pool_size/4))
             real_index=0
             # Prefer actual high-resolution targets in the real-photo exercises.
             # The exercise selectors already prioritize ordinary vehicles and native detail.
@@ -440,17 +459,17 @@ def main():
                 for i in range(steps):
                     opt.zero_grad(set_to_none=True)
                     hr_level=0;teacher_used=False;extra_native=False
-                    if tr and i%3!=2:
+                    if tr and i%5!=4:
                         ex=real_schedule[real_index%len(real_schedule)]
                         prepared=next_real.result()
                         # Keep only one upcoming example in RAM, never stage GPU tensors.
                         real_index+=1
-                        next_real=loader_pool.submit(real_tensors,real_schedule[real_index%len(real_schedule)],'cpu',True) if i+1<steps and (i+1<steps-1 or (i+1)%3!=2) else None
+                        next_real=loader_pool.submit(real_tensors,real_schedule[real_index%len(real_schedule)],'cpu',True) if i+1<steps-1 else None
                         loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng,prepared=prepared);hr_level=m['hr_level'];kind='apparence sans pose' if m.get('unposed') else 'photo reelle avec angle'
                         teaching=distill(model,ex[1],prepared[2],device)
                         if teaching is not None:loss=loss+.30*teaching;kind+=' + professeurs';teacher_used=True 
                     else:
-                        synthetic_index=i//3 if tr else i
+                        synthetic_index=i//5 if tr else i
                         if rich and synthetic_index%4==0:
                             refs,poses,cam,target,occupancy=photo_exercise(rich_root,rich[(synthetic_index//4)%len(rich)],rng,device,unknown_refs=(synthetic_index%8==0))
                         else:
@@ -463,27 +482,28 @@ def main():
                         logits=model.classify_angle(torch.stack([reference(t) for t in target]))
                         outputs,geom=model.forward_with_geometry(refs,cam,poses,occupancy)
                         pred=outputs[0]
-                        loss=appearance(pred,target)+4*calibrated_geometry_loss(pred,target)+3*geom+.25*F.cross_entropy(logits,indices);kind='volume + 3 angles calibres'
+                        loss=appearance(pred,target)+4*calibrated_geometry_loss(pred,target)+3*geom+.25*F.cross_entropy(logits,indices)+.5*photographic_loss(pred,target)+.8*paired_view_structure(pred,target);kind='volume + 3 angles calibres'
                         # Periodic camera-conditioned 512 path supervision from calibrated
                         # targets: compare only at their true resolution, never fabricated detail.
-                        extra_native=synthetic_index%4==0
+                        extra_native=synthetic_index%2==0
                     if not torch.isfinite(loss):raise ValueError('Nonfinite V5 loss')
                     loss.backward();reported=float(loss.detach())
                     if extra_native:
                         # Recompute after the first graph is released to bound memory.
                         high=model(refs,cam[:,:1],poses,resolution=512)[0]
-                        native_loss=.5*appearance(F.interpolate(high,size=target.shape[-2:],mode='area'),target[:1])
+                        down=F.interpolate(high,size=target.shape[-2:],mode='area')
+                        native_loss=.5*appearance(down,target[:1])+.25*photographic_loss(down,target[:1])
                         if not torch.isfinite(native_loss):raise ValueError('Nonfinite native loss')
                         native_loss.backward();reported+=float(native_loss.detach());del high,native_loss
                     torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True);opt.step()
                     if teacher_used:teacher_updates+=1
                     if hr_level:
                         model.hr_steps[:hr_level]+=1;model.joint_hr_steps[:hr_level]+=1
-                    print(f'Photo V14 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {reported:.4f}',flush=True)
+                    print(f'Photo V15 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {reported:.4f}',flush=True)
                     dashboard(batch=i+1,batches=steps,train_loss=reported,collection_retry_seconds=0)
             opt.zero_grad(set_to_none=True)
             dashboard(phase='VALIDATION')
-            metrics=evaluate(model,manifest,prior['validation'],val,device,perceptual)
+            metrics=evaluate(model,manifest,prior['validation'],val,device,perceptual,observed_held=observed_val)
             metrics['teacher_updates']=teacher_updates
             metrics['rich_designs']=len(rich)
             checkpoint(WEIGHTS/'working.pt',model,ds,cycle,metrics,optim=opt)
@@ -572,13 +592,13 @@ def main():
             request=read_choice(choice_path)
             previous_choice=read_choice(result_path)
             ex,choice=choose_preview(rows,val,tr,request,previous_choice,cycle)
-            caption='V14 · Cycle '+str(cycle)+' — '+('Candidat retenu' if accepted else 'Candidat non retenu')+' — '+('Validation globale Photo franchie' if ready(metrics) else 'Validation globale Photo NON FRANCHIE')+' — '+('3D en adaptation' if mesh is not None else '3D calibrée indépendante')+' — Aperçu de diagnostic, hors score global'
+            caption='V15 · Cycle '+str(cycle)+' — '+('Candidat retenu' if accepted else 'Candidat non retenu')+' — '+('Validation globale Photo franchie' if ready(metrics) else 'Validation globale Photo NON FRANCHIE')+' — '+('3D en adaptation' if mesh is not None else '3D calibrée indépendante')+' — Aperçu de diagnostic, hors score global'
             if preview(model,mesh,ex,manifest,prior['validation'][0],device,caption):
                 result_path.parent.mkdir(parents=True,exist_ok=True)
                 save(result_path,{**choice,'cycle':cycle})
 
             dashboard(force=True,phase='CYCLE_DONE',stage='photo',decision='ACCEPTED' if accepted else 'REJECTED',validation_loss=objective(metrics),photo_heldout=metrics['heldout_loss'],photo_diversity=metrics['diversity'],photo_detail=metrics['detail'],photo_heldout_groups=metrics['heldout_groups'],photo_hr_2k_steps=metrics['hr_2k_steps'],photo_hr_val_count=metrics['hr_val_count'],photo_pose_accuracy=metrics['pose_accuracy'],photo_real_angle_count=metrics['real_angle_count'],photo_real_angle_accuracy=metrics['real_angle_accuracy'],photo_hr_loss=metrics['hr_loss'],photo_hr_baseline=metrics['hr_baseline'],photo_gate='PASSED' if ready(retained_metrics) else 'BLOCKED')
-            print('Validation Photo V14 2K : '+str(metrics)+' | 3D '+('autorisee' if ready(retained_metrics) else 'bloquee'),flush=True)
+            print('Validation Photo V15 2K : '+str(metrics)+' | 3D '+('autorisee' if ready(retained_metrics) else 'bloquee'),flush=True)
             del mesh
             if a.cycles and run>=a.cycles:break
             # No mandatory idle time; optional --pause remains available.
