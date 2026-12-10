@@ -23,6 +23,11 @@ class PhotoV5(nn.Module):
         self.encoder=nn.Sequential(nn.Conv2d(3,24,5,2,2),nn.GroupNorm(8,24),nn.SiLU(),
             nn.Conv2d(24,48,3,2,1),nn.GroupNorm(8,48),nn.SiLU(),
             nn.Conv2d(48,64,3,2,1),nn.GroupNorm(8,64),nn.SiLU())
+        # Parallel high-resolution encoder retains native reference detail.
+        self.detail_encoder=nn.Sequential(nn.Conv2d(3,32,5,4,2),nn.GroupNorm(8,32),nn.SiLU(),nn.Conv2d(32,64,3,2,1),nn.GroupNorm(8,64),nn.SiLU(),nn.Conv2d(64,96,3,2,1),nn.GroupNorm(8,96),nn.SiLU(),nn.Conv2d(96,128,3,padding=1),nn.SiLU(),nn.Conv2d(128,64,3,padding=1))
+        nn.init.zeros_(self.detail_encoder[-1].weight);nn.init.zeros_(self.detail_encoder[-1].bias)
+        self.capacity_decoder=nn.Sequential(nn.Conv2d(64,128,3,padding=1),nn.GroupNorm(8,128),nn.SiLU(),nn.Conv2d(128,128,3,padding=1),nn.GroupNorm(8,128),nn.SiLU(),nn.Conv2d(128,64,3,padding=1))
+        nn.init.zeros_(self.capacity_decoder[-1].weight);nn.init.zeros_(self.capacity_decoder[-1].bias)
         # Spatial pooling retains front/rear and left/right evidence.
         self.angle_head=nn.Sequential(nn.AdaptiveAvgPool2d((4,4)),nn.Flatten(),nn.Linear(64*16,128),nn.SiLU(),nn.Linear(128,20))
         self.top_angle_head=nn.Linear(128,1)
@@ -43,13 +48,17 @@ class PhotoV5(nn.Module):
         self.up=nn.ModuleList([ConditionalBlock(64,48),ConditionalBlock(48,24),ConditionalBlock(24,16)])
         self.out=nn.Conv2d(16,4,3,padding=1)
         self.refine=nn.Sequential(nn.Conv2d(20,24,3,padding=1),nn.SiLU(),nn.Conv2d(24,4,3,padding=1))
+    def encode_maps(self,images):
+        low=self.encoder(F.interpolate(images,size=(256,256),mode='bilinear',align_corners=False,antialias=True))
+        high=self.detail_encoder(F.interpolate(images,size=(512,512),mode='bilinear',align_corners=False,antialias=True))
+        return low+high
     def reconstruct_observed(self,images):
-        features=self.encoder(F.interpolate(images,size=(256,256),mode='bilinear',align_corners=False))
+        features=self.encode_maps(images)
         raw=self.observed_head(features);alpha=raw[:,3:4].sigmoid()
         return torch.cat([raw[:,:3].sigmoid()*alpha,alpha],1)*2-1
     def classify_angle(self,images):
         if images.ndim!=4 or images.shape[1]!=3:raise ValueError('RGB images required')
-        features=self.encoder(F.interpolate(images,size=(256,256),mode='bilinear',align_corners=False))
+        features=self.encode_maps(images)
         hidden=self.angle_head[:-1](features)
         return torch.cat([self.angle_head[-1](hidden),self.top_angle_head(hidden)],-1)
     def load_compatible(self,weights):
@@ -58,15 +67,15 @@ class PhotoV5(nn.Module):
         new_keys={k for k in self.state_dict() if k.startswith('top_')}
         geometry_keys={k for k in self.state_dict() if k.startswith(('geometry.','geometry_mix.'))}
         observed_keys={k for k in self.state_dict() if k.startswith('observed_head.')}
-        allowed=[a|b|c for a in (set(),head_keys,new_keys,head_keys|new_keys) for b in (set(),geometry_keys) for c in (set(),observed_keys)]
+        expansion={k for k in self.state_dict() if k.startswith(('detail_encoder.','capacity_decoder.','geometry.detail.')) or (k.startswith('hr_stages.') and '.capacity.' in k)}
+        allowed=[a|b|c|d for a in (set(),head_keys,new_keys,head_keys|new_keys) for b in (set(),geometry_keys) for c in (set(),observed_keys) for d in (set(),expansion)]
         if unexpected or set(missing) not in allowed:raise ValueError('Incompatible Photo V6 checkpoint')
         return bool(missing)
     def encode(self,refs,refposes):
         if refs.ndim!=5 or not 1<=refs.shape[1]<=MAX_REFS or refs.shape[2]!=3:raise ValueError('1 to 5 RGB references required')
         b,n=refs.shape[:2]
         if refposes.shape!=(b,n,6):raise ValueError('Invalid reference pose layout')
-        x=F.interpolate(refs.flatten(0,1),size=(256,256),mode='bilinear',align_corners=False)
-        maps=self.encoder(x).reshape(b,n,64,32,32)
+        maps=self.encode_maps(refs.flatten(0,1)).reshape(b,n,64,32,32)
         keys=self.keys(torch.cat([maps.mean((-1,-2)),refposes],-1))
         return maps,keys,refposes,self.geometry(maps)
     def decode(self,state,poses,resolution=256):
@@ -96,6 +105,7 @@ class PhotoV5(nn.Module):
         # The requested camera determines the spatial layout. Reference pixels
         # supply appearance, with stronger transfer only for nearby cameras.
         x=.30*x+.70*self.geometry_mix(projected)
+        x=x+self.capacity_decoder(x)
         low=F.avg_pool2d(x,2)
         detail=x-F.interpolate(low,size=(32,32),mode='bilinear',align_corners=False)
         x=self.mid(torch.cat([self.spatial(low),F.interpolate(seed,size=(16,16),mode='bilinear',align_corners=False)],1),c)
