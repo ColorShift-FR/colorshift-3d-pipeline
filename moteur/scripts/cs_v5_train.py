@@ -33,7 +33,7 @@ def dashboard(**kwargs):
 from cs_training_preview import init_preview,publish_preview
 from cs_preview_choice import choose_preview,read_choice
 from torch.utils.data import DataLoader
-from cs_turbo import Prefetch,AdaptiveBatch,env_int,observed_batch_key,order_real_blocks,move
+from cs_turbo import Prefetch,AdaptiveBatch,env_int,observed_batch_key,order_real_blocks,move,loader_settings
 ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'v6-2k-weights'
 LEGACY=ROOT/'local'/'v5-weights'
@@ -432,8 +432,7 @@ def main():
     print(f'Photo V16 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; decodeur natif 512 / raffinement 1024 / 2048.',flush=True)
     validation_cache=None
     turbo=AdaptiveBatch(device,max_batch=env_int('COLORSHIFT_PHOTO_BATCH',4,1,4),start=2)
-    workers=env_int('COLORSHIFT_PREFETCH_WORKERS',2,1,4)
-    depth=env_int('COLORSHIFT_PREFETCH_DEPTH',4,4,8)
+    workers,depth=loader_settings()
     print(f'Turbo V16 : {workers} lecteurs CPU, file {depth}, lot Photo maximum {turbo.cap}.',flush=True)
     with Collector(a.budget) as collector, TeacherWorker(), PilotWorker():
         while not a.cycles or run<a.cycles:
@@ -505,6 +504,7 @@ def main():
             # steps per cycle to retain geometry and the nine camera conventions.
             real_pool_size=len(real_schedule)
             steps=64 if not tr else max(80,5*math.ceil(real_pool_size/4))
+            workers,depth=loader_settings()
             real_index=0;skip_until=0
             planned=order_real_blocks(real_schedule,steps//5*4) if tr else []
             turbo_start=time.perf_counter();turbo_updates=turbo.updates;turbo_retries=turbo.oom_retries
@@ -519,7 +519,7 @@ def main():
                         ex=planned[real_index];key=observed_batch_key(ex)
                         n=1
                         if key is not None:
-                            bound=min(turbo.limit(),4-i%5,len(planned)-real_index)
+                            bound=min(turbo.limit(),depth,4-i%5,len(planned)-real_index)
                             while n<bound and observed_batch_key(planned[real_index+n])==key:n+=1
                         prepared=loader.take(n)
                         items=[(planned[real_index+j],prepared[j],rng.randrange(2**30)) for j in range(n)]
@@ -535,6 +535,7 @@ def main():
                         del items,prepared,reports
                         continue
                     else:
+                        torch.cuda.reset_peak_memory_stats(device)
                         synthetic_index=i//5 if tr else i
                         if rich and synthetic_index%4==0:
                             refs,poses,cam,target,occupancy=photo_exercise(rich_root,rich[(synthetic_index//4)%len(rich)],rng,device,unknown_refs=(synthetic_index%8==0))
@@ -562,6 +563,7 @@ def main():
                         if not torch.isfinite(native_loss):raise ValueError('Nonfinite native loss')
                         native_loss.backward();reported+=float(native_loss.detach());del high,native_loss
                     torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True);opt.step();synthetic_updates+=1
+                    turbo.peak_bytes=max(turbo.peak_bytes,torch.cuda.max_memory_allocated(device))
                     if teacher_used:teacher_updates+=1
                     if hr_level:
                         model.hr_steps[:hr_level]+=1;model.joint_hr_steps[:hr_level]+=1
@@ -572,7 +574,7 @@ def main():
             train_seconds=max(.001,time.perf_counter()-turbo_start)
             turbo_report=dict(turbo_photo_batch=turbo.max_used,turbo_photo_updates=turbo.updates-turbo_updates+synthetic_updates,turbo_photo_examples=steps,turbo_photo_seconds=train_seconds,turbo_examples_hour=steps*3600/train_seconds,turbo_oom_retries=turbo.oom_retries-turbo_retries,turbo_peak_mib=round(turbo.peak_bytes/1024**2),turbo_workers=workers,turbo_prefetch=depth)
             print(f"Turbo Photo : {steps} exercices en {train_seconds:.1f}s ; {turbo_report['turbo_examples_hour']:.0f}/h (hors validation).",flush=True)
-            dashboard(phase='VALIDATION')
+            dashboard(phase='VALIDATION',turbo_examples_hour=turbo_report['turbo_examples_hour'],turbo_photo_updates=turbo_report['turbo_photo_updates'],turbo_peak_mib=turbo_report['turbo_peak_mib'])
             metrics=evaluate(model,manifest,prior['validation'],val,device,perceptual,observed_held=observed_val)
             metrics.update(turbo_report)
             metrics['teacher_updates']=teacher_updates
