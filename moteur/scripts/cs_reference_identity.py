@@ -51,7 +51,12 @@ def paint_signature(path,checksum):
         if hist.sum():
             hist=hist/hist.sum()
             hist=.6*hist+.2*np.roll(hist,1)+.2*np.roll(hist,-1)
-        return fraction,tuple(hist.tolist()),float(np.median(v))/255
+        # Windows, wheels and reflections can dominate hue. Compare brightness
+        # independently, including the brighter body panels, even for chromatic cars.
+        neutral=(s<90)
+        values=v[neutral] if int(neutral.sum())>=100 else v
+        levels=tuple(float(x)/255 for x in np.quantile(values,[.50,.75,.90]))
+        return fraction,tuple(hist.tolist()),levels
     except (OSError,ValueError,TypeError):return None
 
 def compatible(a,b):
@@ -63,10 +68,13 @@ def compatible(a,b):
     if x is None or y is None:return False
     # Compare foreground colors only; don't compare image shape, which varies
     # with the viewpoint. This can reject good pairs but never proves identity.
+    # A silver car and a black car are not interchangeable, even if reflections
+    # in both contain blue hues. Prefer false rejection to contradictory supervision.
+    gaps=np.abs(np.asarray(x[2])-np.asarray(y[2]))
+    if gaps[0]>.19 or (gaps[1]>.19 and gaps[2]>.14) or gaps.mean()>.18:return False
     if max(x[0],y[0])>=.18:
         if min(x[0],y[0])<.08:return False
         if float(np.minimum(x[1],y[1]).sum())<.35:return False
-    elif abs(x[2]-y[2])>.35:return False
     return True
 
 def coherent_references(target,pool,limit=5):
