@@ -172,8 +172,8 @@ def bootstrap(loaders,ds,device,epochs,rows):
 def counts(rows):
     return {s:sum(r['split']==s for r in rows) for s in ('train','validation','test')}
 
-def collect(budget):
-    try:return collect_round(budget)
+def collect(budget,**kwargs):
+    try:return collect_round(budget,**kwargs)
     except (OSError,ValueError,RuntimeError) as e:
         print('Collecte indisponible : '+type(e).__name__+' ; conservation des references locales.',flush=True)
         return 'OFFLINE',valid_records(read_state())
