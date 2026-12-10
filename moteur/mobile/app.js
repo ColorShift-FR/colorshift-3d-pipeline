@@ -55,8 +55,8 @@ function renderMetrics(s){
     const d=s.data||{},m=s.metrics||{},root=$('metrics');
     const expanded=new Set([...root.querySelectorAll('details[open]')].map(e=>e.dataset.section));
     root.replaceChildren();
-    // These are the experimental Photo V12 gates, not a percent-complete estimate.
-    const current=m.metrics_version===12;
+    // These are the experimental Photo V13 gates, not a percent-complete estimate.
+    const current=m.metrics_version===13;
     const valid=v=>typeof v==='number'&&Number.isFinite(v);
     function group(name,description,collapse=false){
         const el=node(collapse?'details':'section',undefined,'metric-section');
@@ -70,7 +70,7 @@ function renderMetrics(s){
         const head=node('div',undefined,'metric-heading');head.append(node('span',label),node('strong',displayMetric(value,format)));el.append(head);
         if(target){
             const measured=valid(value)&&pass!==null;
-            const state=!current?'Seuil V12 indicatif':!measured?'À mesurer':pass?'Objectif atteint':'À améliorer';
+            const state=!current?'Seuil V13 indicatif':!measured?'À mesurer':pass?'Objectif atteint':'À améliorer';
             const line=node('div',undefined,'metric-target');
             line.append(node('span',target),node('span',state,'metric-state '+(!current||!measured?'neutral':pass?'met':'unmet')));el.append(line)
         }
@@ -85,7 +85,7 @@ function renderMetrics(s){
     const overview=group('État de la qualité',s.report_cycle?'Mesures du candidat au cycle '+s.report_cycle+' · critères expérimentaux V'+(m.metrics_version??'—'):'Aucun rapport de validation disponible.');
     overview.append(node('p',s.photo_ready?'Photo retenue : autorisation de la phase 3D':'Photo retenue : passage à la 3D bloqué','quality-headline'));
     if(s.candidate_photo_ready===true||s.candidate_photo_ready===false)overview.append(node('p',s.candidate_photo_ready?'Dernier candidat : critères franchis.':'Dernier candidat : critères non franchis.','muted'));
-    if(!current)overview.append(node('p','Les seuils affichés sont ceux de V12 ; les anciennes mesures ne sont pas déclarées conformes.','muted'));
+    if(!current)overview.append(node('p','Les seuils affichés sont ceux de V13 ; les anciennes mesures ne sont pas déclarées conformes.','muted'));
     if(current){
         const geometryOK=valid(m.gallery_order)&&m.gallery_order>=.8&&valid(m.gallery_iou)&&m.gallery_iou>=.65&&valid(m.top_iou)&&m.top_iou>=.6;
         if(geometryOK)overview.append(node('p','Géométrie fictive : les trois objectifs principaux sont atteints.','quality-note'));
@@ -118,16 +118,26 @@ function renderMetrics(s){
     min(hr,'Cibles 2K évaluées','hr_val_count',2,'count','Photographies natives 2K cachées avec un angle annoté, utilisées pour mesurer le raffinement.');
     min(hr,'Familles 2K évaluées','hr_val_groups',2,'count','Familles indépendantes évaluées en 2K.');
     row(hr,'Erreur de raffinement 2K',m.hr_loss,'number','Plus bas est préférable. Le modèle doit faire mieux que l’agrandissement sans apprentissage.',valid(m.hr_baseline)?'Interpolation seule : '+displayMetric(m.hr_baseline):'Comparaison à l’interpolation non mesurée',valid(m.hr_loss)&&valid(m.hr_baseline)?m.hr_loss<m.hr_baseline:null);
-    const geometry=group('5. Apprentissage 3D indépendant','La 3D apprend sur les formes fictives calibrées même lorsque les photos ne sont pas validées.');
+    const geometry=group('5. Apprentissage 3D indépendant','La 3D apprend indépendamment sur les formes fictives calibrées et sur des points natifs à 128³.');
     const mesh=s.mesh_calibration||{};
-    row(geometry,'Exercices 3D cumulés',mesh.steps,'count','Huit exercices calibrés par cycle Photo non qualifié.');
+    row(geometry,'Exercices 3D cumulés',mesh.steps,'count','Huit exercices calibrés par cycle Photo non qualifié, quatre si qualifié.');
+    row(geometry,'Paramètres du réseau 3D',mesh.parameters,'count','Nombre de coefficients neuronaux entraînables dans le modèle indépendant.');
+    row(geometry,'Exercices natifs 128³',mesh.fine_steps,'count','Un nouveau véhicule procédural natif par cycle, jusqu’à 2 000 variantes puis rotation.');
+    row(geometry,'Recouvrement 128³ échantillonné',mesh.fine_iou,'percent','Mesuré sur des points uniformes de quatre formes fictives distinctes, pas sur un scan réel. Dernier test : exercice '+(mesh.fine_validation_step??'—')+'.');
+    row(geometry,'Exercices 3D avec professeurs',mesh.teacher_steps,'count','Apprentissage de la reconnaissance visuelle et de la profondeur relative, pas une vérité 3D.');
     row(geometry,'Recouvrement volumétrique fictif',mesh.validation_iou,'percent','Mesuré sur des formes procédurales réservées à la validation, pas sur les voitures réelles.');
-    const extra=group('6. Autres contrôles avant la 3D','Critères complémentaires de la porte Photo.',true);
+    const teacher=group('6. Professeurs V13','Les modèles externes enseignent des caractéristiques visuelles et une profondeur relative ; ils ne génèrent pas les photos client.');
+    const t=s.teachers||{};
+    teacher.append(node('p',({LOADING:'Chargement des poids publics',ANALYSING:'Analyse des références sur CPU',READY:'Cache à jour',PAUSED:'En pause',DISK_LOW:'Espace disque insuffisant',UNAVAILABLE:'Indisponibles : entraînement local maintenu',STOPPED:'Arrêtés'})[t.phase]||'État non disponible','muted'));
+    row(teacher,'Photos analysées par les professeurs',t.cached,'count','Caches DINOv2 et Depth Anything V2 Small, réservés à l’entraînement.');
+    row(teacher,'Exercices Photo avec professeurs',m.teacher_updates,'count','Nombre cumulé d’exercices dont les gradients utilisent les connaissances en cache.');
+    row(teacher,'Variantes fictives enrichies disponibles',m.rich_designs,'count','Variantes déjà générées, non pas objectif de 2 000.');
+    const extra=group('7. Autres contrôles avant la 3D','Critères complémentaires de la porte Photo.',true);
     min(extra,'Familles réelles évaluées','heldout_groups',2,'count','Familles indépendantes de validation.');
     min(extra,'Diversité des vues','diversity',.05,'number','Différence moyenne entre perspectives comparées.');
     max(extra,'Distance perceptuelle LPIPS','lpips',.25,'number','Plus bas est préférable ; évaluateur externe facultatif mais nécessaire à cette porte.');
     min(extra,'Similarité DINO','dino',.75,'number','Plus haut est préférable ; mesure de similarité des caractéristiques visuelles.');
-    const corpus=group('7. Base de données','Volume du corpus et non qualité du réseau.',true);
+    const corpus=group('8. Base de données','Volume du corpus et non qualité du réseau.',true);
     row(corpus,'Paramètres du réseau Photo',m.parameters,'count','Nombre de coefficients neuronaux entraînables dans le modèle Photo.');
     row(corpus,'Références disponibles',d.weak_photos,'count','Photographies utilisables au dernier cycle.');
     row(corpus,'Modèles et générations',d.weak_models,'count','Groupes de véhicules représentés dans le corpus.');
