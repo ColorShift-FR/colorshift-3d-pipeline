@@ -136,34 +136,34 @@ class PilotWorker(AuxWorker):
             if self.rows:write_report(d,self.rows)
         except (OSError,ValueError,TypeError,KeyError):pass
 
-def run():
+def run(standalone=False):
     from cs_parallel_collection import acquire_writer_lock
     from cs_reference_download import save
     from cs_random_references import valid_records,read_state
     guard=acquire_writer_lock(PILOT.with_suffix('.lock'))
     if guard is None:
-        print('Test IA references : verrou deja occupe.',flush=True);return
+        print('Test IA references : verrou deja occupe. Arreter le moteur avant le test independant.',flush=True);return 3
     stop=threading.Event()
     def monitor():
         try:sys.stdin.buffer.read(1)
         finally:stop.set()
-    threading.Thread(target=monitor,daemon=True).start()
+    if not standalone:threading.Thread(target=monitor,daemon=True).start()
     state=read_pilot();state.setdefault('items',[]);by_id={}
     def publish(phase,error=None,**extra):
         state.update(schema=1,model=MODEL,revision=REVISION,phase=phase,updated=time.time(),error=error,**extra)
         save(PILOT,state)
         try:write_report(state,by_id)
-        except (OSError,ValueError):pass
+        except (OSError,ValueError) as exc:print('Rapport local : '+type(exc).__name__+' : '+str(exc)[:200],flush=True)
     try:
         completed=state.get('phase')=='READY'
         if not completed:
             publish('SCANNING');print('Test IA : verification des references locales.',flush=True)
         rows=valid_records(read_state())
         by_id={r['id']:r for r in rows}
-        if completed:write_report(state,by_id);return
+        if completed:write_report(state,by_id);print('Test IA deja termine : rapport actualise.',flush=True);return 0
         if 'selection' not in state:
             picked=choose(rows,PILOT.parent/'reviews',PILOT.parent/'angle-labels')
-            if not picked:state['items']=[];publish('NO_REFERENCES');return
+            if not picked:state['items']=[];publish('NO_REFERENCES');return 2
             state['selection']=[dict(id=r['id'],sha256=r['sha256'],mask_sha256=r['weak_mask_sha256']) for r in picked]
             state['items']=[]
         publish('IMPORTING');print('Test IA : initialisation Torch/Transformers.',flush=True)
@@ -206,9 +206,17 @@ def run():
             print(f"Test IA : {len(state['items'])}/{len(state['selection'])} analysees.",flush=True)
         publish('READY')
         print('Test IA references : '+str(len(state['items']))+' propositions disponibles dans Mobile ; aucune appliquee.',flush=True)
+        return 0
     except Exception as exc:
         publish('ERROR',type(exc).__name__,failed_phase=state.get('phase','UNKNOWN'))
         print('Test IA references indisponible : '+type(exc).__name__+' : '+str(exc)[:400],flush=True)
+        if standalone:
+            import traceback
+            traceback.print_exc()
+        return 1
     finally:guard.close()
 
-if __name__=='__main__':run()
+if __name__=='__main__':
+    import argparse
+    parser=argparse.ArgumentParser();parser.add_argument('--standalone',action='store_true');args=parser.parse_args()
+    sys.exit(run(standalone=args.standalone) or 0)
