@@ -149,3 +149,20 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(len(gallery['views']),9)
         self.assertEqual(self.req('/api/feedback',dict(view=10,reason='same_angle',preview_id=gallery['preview_id']),cookie=cookie)[0],400)
         self.assertEqual(self.req('/api/feedback',dict(view=9,reason='same_angle',preview_id=gallery['preview_id']),cookie=cookie)[0],200)
+    def test_quality_status_distinguishes_candidate_and_retained_model(self):
+        atomic_json(self.local/'v6-2k-weights'/'report.json',dict(cycle=123,
+            photo_ready=True,candidate_photo_ready=False,metrics=dict(metrics_version=9,
+            gallery_order=1.,gallery_iou=.846,top_iou=.88,real_angle_count=0,
+            real_angle_accuracy=None,hr_val_groups=2,heldout_groups=3,pose_count=12,
+            passed_fraction=0.,texture_ratio=.094)))
+        cookie=self.login()
+        code,_,body=self.req('/api/status',cookie=cookie)
+        self.assertEqual(code,200)
+        result=json.loads(body)
+        self.assertEqual(result['report_cycle'],123)
+        self.assertTrue(result['photo_ready'])
+        self.assertFalse(result['candidate_photo_ready'])
+        self.assertEqual(result['metrics']['gallery_order'],1.)
+        self.assertIsNone(result['metrics']['real_angle_accuracy'])
+        self.assertEqual(result['metrics']['passed_fraction'],0.)
+        self.assertEqual(result['metrics']['hr_val_groups'],2)
