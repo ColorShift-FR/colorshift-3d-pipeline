@@ -242,7 +242,7 @@ class Store:
               'collection_status','wait_seconds','collection_retry_seconds','collection_candidates_done','collection_candidates_total','collection_accepted')
         metrics=('metrics_version','heldout_loss','diversity','detail','texture_ratio','iou','rgb_error',
                  'pose_accuracy','hr_2k_steps','hr_val_count','hr_loss','hr_baseline','lpips','dino','passed_fraction','real_angle_count','real_angle_groups','real_angle_accuracy','gallery_iou','top_iou','gallery_order',
-                 'pose_count','heldout_groups','heldout_count','hr_val_groups')
+                 'pose_count','heldout_groups','heldout_count','hr_val_groups','joint_hr_2k_steps','parameters')
         return dict(data={k:d[k] for k in keys if k in d},metrics={k:m[k] for k in metrics if k in m},
                     updated=s.get('updated'),age=max(0,int(time.time()-(self.local/'training-dashboard.json').stat().st_mtime)) if (self.local/'training-dashboard.json').is_file() else None,
                     report_cycle=report.get('cycle'),candidate_photo_ready=report.get('candidate_photo_ready'),
