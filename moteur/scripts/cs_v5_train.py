@@ -292,6 +292,20 @@ def main():
     init_preview()
     manifest=build_prior(PRIOR_ROOT,count=60,seed=2026,size=64);ds=digest(manifest);data=load_manifest(manifest)
     prior={s:[r for r in data['samples'] if r['split']==s] for s in ('train','validation','test')}
+    # Retain exact rollback checkpoints before expanding the architecture.
+    backup=WEIGHTS/'pre-v11'
+    for name in ('working.pt','photo.pt'):
+        source=WEIGHTS/name
+        dest=backup/name
+        if not source.is_file() or dest.exists():continue
+        info=torch.load(source,map_location='cpu',weights_only=True)
+        old='joint_hr_steps' not in info.get('weights',{})
+        del info
+        if old:
+            backup.mkdir(parents=True,exist_ok=True)
+            temp=dest.with_suffix('.tmp')
+            shutil.copyfile(source,temp);temp.replace(dest)
+            print('Sauvegarde avant V11 : '+name,flush=True)
     model,cycle=load_photo(WEIGHTS/'working.pt',ds,device)
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4);run=0
     print(f'Photo V11 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; supervision 512 / 1024 / 2048.',flush=True)
