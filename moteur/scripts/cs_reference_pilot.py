@@ -75,10 +75,46 @@ def read_pilot(path=PILOT):
     except (OSError,ValueError):pass
     return {}
 
+def write_report(state,rows):
+    """Private offline report. Images are embedded from verified local records."""
+    import base64,html,io
+    from PIL import Image,ImageOps
+    from cs_angle_labels import options
+    esc=lambda x:html.escape(str(x),quote=True)
+    names={x['index']:x['label'] for x in options()}
+    phases={'LOADING':'Chargement du professeur visuel','SCANNING':'Lecture du corpus','ANALYSING':'Analyse en cours','READY':'Test termine','PAUSED':'Interrompu : reprise au prochain lancement','ERROR':'Erreur du professeur','NO_REFERENCES':'Aucune reference admissible'}
+    decisions={'accepted':'Accepter','rejected':'Refuser','pending':'A controler'}
+    reasons={'complete':'Vehicule complet','incomplete':'Vehicule potentiellement coupe','multiple_vehicles':'Plusieurs vehicules','detail_or_interior':'Detail ou interieur','blurry_or_obscured':'Flou ou obstruction','not_real_photo':'Photo reelle incertaine','uncertain_quality':'Qualite incertaine','reference_changed':'Reference modifiee'}
+    def image(path,label):
+        try:
+            with Image.open(path) as im:
+                im=ImageOps.exif_transpose(im).convert('RGBA');im.thumbnail((480,480))
+                bg=Image.new('RGBA',im.size,(45,50,59,255));bg.alpha_composite(im)
+                buf=io.BytesIO();bg.convert('RGB').save(buf,format='JPEG',quality=84)
+            return '<figure><img alt="'+esc(label)+'" src="data:image/jpeg;base64,'+base64.b64encode(buf.getvalue()).decode('ascii')+'"><figcaption>'+esc(label)+'</figcaption></figure>'
+        except (OSError,ValueError):return '<p>Image indisponible</p>'
+    cards=[]
+    for i,item in enumerate(state.get('items',[])[:LIMIT],1):
+        row=rows.get(item['id'])
+        if not row or row.get('sha256')!=item.get('sha256') or row.get('weak_mask_sha256')!=item.get('mask_sha256'):continue
+        angle=names.get(item.get('angle'),'Incertain')
+        candidate=names.get(item.get('candidate_angle'),'')
+        hypothesis='<p>Hypothese non retenue : '+esc(candidate)+'</p>' if item.get('angle') is None and candidate and item.get('decision')!='rejected' else ''
+        cards.append('<article><h2>'+str(i)+' · '+esc(row['group'])+'</h2><p>'+esc(row.get('title',''))+'</p><div class="pair">'+image(row['path'],'Original')+image(row['target'],'Detourage')+'</div><h3>'+esc(decisions.get(item.get('decision'),'Inconnu'))+' · '+esc(angle)+'</h3><p>'+esc(reasons.get(item.get('reason'),item.get('reason','')))+' · miroir : '+('coherent' if item.get('mirror_agrees') else 'non confirme')+'</p>'+hypothesis+'</article>')
+    phase=state.get('phase','SCANNING')
+    refresh='<meta http-equiv="refresh" content="10">' if phase in ('SCANNING','LOADING','ANALYSING') else ''
+    body='<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+refresh+'<title>ColorShift | Test IA</title><style>body{background:#101319;color:#e9edf4;font:16px system-ui;margin:20px auto;padding:16px;max-width:1100px}a{color:#a9c7ff}article{background:#202632;padding:16px;margin:16px 0;border-radius:12px}.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}figure{margin:0}img{width:100%;height:220px;object-fit:contain;background:#313743}h2{font-size:19px}</style></head><body><a href="index.html">Retour a l atelier</a><h1>Test IA : 15 references</h1><p>'+esc(phases.get(phase,phase))+' · '+str(len(state.get('items',[])))+' / '+str(len(state.get('selection',[])) or LIMIT)+' photos</p><p>Aucune proposition appliquee. Les angles sont des estimations.</p>'
+    if state.get('error'):body+='<p>Erreur : '+esc(state['error'])+' · consulter la console locale.</p>'
+    body+=''.join(cards)+'</body></html>'
+    out=ROOT/'local'/'apprentissage'/'reference-pilot.html'
+    out.parent.mkdir(parents=True,exist_ok=True)
+    tmp=out.with_suffix('.tmp');tmp.write_text(body,encoding='utf-8');tmp.replace(out)
+
 class PilotWorker:
     def __init__(self):self.proc=None
     def __enter__(self):
-        if read_pilot().get('phase')=='READY':return self
+        # Also regenerate the offline report for already completed pilots.
+        if read_pilot().get('phase')=='READY' and (ROOT/'local'/'apprentissage'/'reference-pilot.html').is_file():return self
         env={**os.environ,'CUDA_VISIBLE_DEVICES':'','OMP_NUM_THREADS':'2','MKL_NUM_THREADS':'2','HF_HUB_DISABLE_TELEMETRY':'1','HF_HUB_DOWNLOAD_TIMEOUT':'30'}
         try:self.proc=subprocess.Popen([sys.executable,'-u',str(Path(__file__).resolve())],stdin=subprocess.PIPE,env=env)
         except OSError:print('Test references indisponible ; apprentissage maintenu.',flush=True)
@@ -101,14 +137,18 @@ def run():
         try:sys.stdin.buffer.read(1)
         finally:stop.set()
     threading.Thread(target=monitor,daemon=True).start()
-    state=read_pilot()
+    state=read_pilot();by_id={}
     def publish(phase,error=None):
         state.update(schema=1,model=MODEL,revision=REVISION,phase=phase,updated=time.time(),error=error)
         save(PILOT,state)
+        try:write_report(state,by_id)
+        except (OSError,ValueError):pass
     try:
-        if state.get('phase')=='READY':return
+        completed=state.get('phase')=='READY'
+        if not completed:publish('SCANNING')
         rows=valid_records(read_state())
         by_id={r['id']:r for r in rows}
+        if completed:write_report(state,by_id);return
         if 'selection' not in state:
             picked=choose(rows,PILOT.parent/'reviews',PILOT.parent/'angle-labels')
             if not picked:state['items']=[];publish('NO_REFERENCES');return
@@ -142,7 +182,7 @@ def run():
         print('Test IA references : '+str(len(state['items']))+' propositions disponibles dans Mobile ; aucune appliquee.',flush=True)
     except Exception as exc:
         publish('ERROR',type(exc).__name__)
-        print('Test IA references indisponible : '+type(exc).__name__,flush=True)
+        print('Test IA references indisponible : '+type(exc).__name__+' : '+str(exc)[:400],flush=True)
     finally:guard.close()
 
 if __name__=='__main__':run()
