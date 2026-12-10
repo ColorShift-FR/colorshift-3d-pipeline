@@ -32,7 +32,7 @@ def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=Non
         if c.get('dataset')!=ds or c.get('version')!=version or c.get('stage')!='mesh_calibrated':
             raise ValueError('Incompatible calibrated checkpoint')
         model.load_compatible(c['weights'])
-        restore_optim(model,opt,c.get('optimizer'))
+        restore_optim(model,opt,c.get('optimizer'),allow_expansion=True)
         seen=int(c.get('steps',0));fine_steps=int(c.get('fine_steps',0));teacher_steps=int(c.get('teacher_steps',0))
         fine_iou=c.get('fine_iou');fine_validation_step=int(c.get('fine_validation_step',0));del c
     else:
