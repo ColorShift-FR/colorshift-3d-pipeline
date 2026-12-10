@@ -215,7 +215,7 @@ def ready(m):
             and m.get('pose_count',0)>=4 and m.get('pose_accuracy',0)>=.8
             and m.get('real_angle_count',0)>=4 and m.get('real_angle_groups',0)>=2
             and m.get('real_angle_accuracy') is not None and m['real_angle_accuracy']>=.75
-            and m.get('hr_2k_steps',0)>=20 and m.get('hr_val_count',0)>=2 and m.get('hr_val_groups',0)>=2
+            and m.get('hr_2k_steps',0)>=20 and m.get('joint_hr_2k_steps',0)>=20 and m.get('hr_val_count',0)>=2 and m.get('hr_val_groups',0)>=2
             and m.get('hr_loss') is not None and m.get('hr_baseline') is not None and m['hr_loss']<m['hr_baseline']
             and m.get('iou') is not None and m['iou']>=.70
             and m.get('rgb_error') is not None and m['rgb_error']<=.18
@@ -229,7 +229,7 @@ def load_photo(path,ds,device):
     if path.is_file():
         c=torch.load(path,map_location='cpu',weights_only=True)
         if c.get('version')!=VERSION or c.get('dataset')!=ds or c.get('origin')!='COLORSHIFT_RANDOM_INIT':raise ValueError('Incompatible V5 checkpoint')
-        if model.load_compatible(c['weights']):print('Poids conserves ; nouvelle tete angulaire initialisee.',flush=True)
+        if model.load_compatible(c['weights']):print('Poids conserves ; nouveaux parametres compatibles initialises.',flush=True)
         return model.to(device),int(c['cycle'])
     if path.name=='working.pt' and (LEGACY/'working.pt').is_file():
         old=torch.load(LEGACY/'working.pt',map_location='cpu',weights_only=True)
@@ -336,7 +336,11 @@ def main():
         annotated.sort(key=lambda ex:valid_index(ex[1].get('angle_index')),reverse=True)
         unknown=[ex for ex in visible if not valid_index(training_label(ex[1]))]
         print(f'Supervision reelle : {len(annotated)} exercices avec angle manuel ou indice de titre ; {len(unknown)} reconstructions sans angle.',flush=True)
-        tr=hidden+visible+oriented
+        real_schedule=[]
+        for k in range(max(len(annotated),len(unknown))):
+            if k<len(annotated):real_schedule.append(annotated[k])
+            if k<len(unknown):real_schedule.append(unknown[k])
+        tr=real_schedule
         val=exercises(rows,'validation',519,12,False)
         print(f'References coherentes : {len(hidden)} exercices reels multi-vues TRAIN / {len(val)} VALIDATION ; {len(visible)} reconstructions visibles.',flush=True)
         dashboard(dataset='COLORSHIFT_WEAK_REAL',photo_architecture='POSE_PROGRESSIVE_2048',focus='photo',stage='photo',cycle=cycle,phase='TRAINING',weak_photos=len(rows),weak_validation=sum(r['split']=='validation' for r in rows),weak_test=sum(r['split']=='test' for r in rows),weak_models=len({r['group'] for r in rows}),collection_status=status,collection_retry_seconds=max(0,int(next_collection_at-time.monotonic())))
@@ -349,7 +353,7 @@ def main():
         model.train();tasks=prior['train'].copy();rng.shuffle(tasks)
         # One real step for one calibrated step; no artificial fixed 20-photo limit.
         real_pool_size=len(annotated)+len(unknown)
-        steps=64 if not tr else max(64,min(128,2*real_pool_size))
+        steps=64 if not tr else max(64,2*real_pool_size)
         # Prefer actual high-resolution targets in the real-photo exercises.
         # The exercise selectors already prioritize ordinary vehicles and native detail.
         dashboard(sync=False,phase='TRAINING',batch=0,batches=steps)
@@ -357,12 +361,7 @@ def main():
             opt.zero_grad(set_to_none=True)
             hr_level=0
             if tr and i%2==0:
-                n=i//2
-                # Cover the selected pools before repeating; alternate when both exist.
-                if annotated and unknown:
-                    pool=annotated if n%2==0 else unknown;idx=n//2
-                else:pool=annotated or unknown or visible or hidden;idx=n
-                ex=pool[idx%len(pool)]
+                ex=real_schedule[(i//2)%len(real_schedule)]
                 loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng);hr_level=m['hr_level'];kind='apparence sans pose (tete separee)' if m.get('unposed') else 'photo reelle avec angle' 
             else:
                 row=tasks[i%len(tasks)]
