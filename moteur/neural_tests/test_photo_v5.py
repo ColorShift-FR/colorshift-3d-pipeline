@@ -298,3 +298,29 @@ class PhotoV5Tests(unittest.TestCase):
         self.assertEqual(len({x[1]['sha256'] for x in a}),12)
         self.assertTrue(any(x[1]['weak_mask_quality']['target_resolution']==256 for x in a))
         self.assertTrue(any(x[1]['weak_mask_quality']['target_resolution']==2048 for x in a))
+    def test_prepared_nine_views_reuse_two_encodes(self):
+        from unittest.mock import patch
+        from photo.network_v5 import all_views9
+        from photo.views9 import cameras9
+        torch.set_num_threads(2)
+        model=PhotoV5().eval()
+        r=torch.rand(1,2,3,128,128)
+        p=torch.stack([pose_features((0,0)),pose_features((90,0))])[None]
+        cam=cameras9('cpu')[None]
+        with torch.no_grad():
+            expected=torch.cat([model(r,cam[:,i:i+1],p,resolution=128) for i in range(9)],1)
+            with patch.object(model,'encode',wraps=model.encode) as enc:
+                actual=all_views9(model,r,p,resolution=128)
+                self.assertEqual(enc.call_count,2)
+            self.assertTrue(torch.allclose(actual,expected,atol=2e-5,rtol=1e-4))
+    def test_prefetched_real_example_matches_normal_path(self):
+        from photo.data_v5 import real_tensors
+        from cs_v5_train import real_loss
+        torch.set_num_threads(2)
+        row=self.photo_rows(1,title='BMW 320i')[0]
+        ex=([row],row,False);model=PhotoV5().eval()
+        prepared=real_tensors(ex,'cpu',True)
+        with torch.no_grad():
+            a=real_loss(model,ex,'cpu',rng=random.Random(12))[0]
+            b=real_loss(model,ex,'cpu',rng=random.Random(12),prepared=prepared)[0]
+        self.assertTrue(torch.equal(a,b))
