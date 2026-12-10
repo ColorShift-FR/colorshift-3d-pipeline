@@ -81,13 +81,27 @@ function reference(r){
     const buttons=[yes,no,undo];yes.onclick=()=>decision(r.id,'accepted','',buttons);no.onclick=()=>decision(r.id,'rejected',select.value,buttons);undo.onclick=()=>decision(r.id,'pending','',buttons);
     actions.append(yes,no);if(r.decision!=='pending')actions.append(undo);card.append(actions);return card
 }
-async function refs(){
-    const r=await request('/api/references?offset='+offset+'&mode='+encodeURIComponent(mode));
-    if(offset>0&&!r.items.length){offset=Math.max(0,offset-20);return refs()}
-    $('ref-count').textContent=r.total+' référence(s) · page '+(Math.floor(offset/20)+1);
-    $('ref-list').replaceChildren(...r.items.map(reference));
-    $('prev-page').disabled=offset===0;$('next-page').disabled=offset+20>=r.total
+async function acceptPending(group){
+    if(!confirm(group?'Accepter toutes les photos en attente de ce dossier ?':'Accepter toutes les références actuellement en attente ? Les refus existants seront conservés.'))return;
+    const r=await request('/api/accept-pending',{confirm:true,...(group?{group}:{})});
+    notice(r.accepted+' référence(s) acceptée(s)');offset=0;await refs()
 }
+function groupCard(g){
+    const card=node('article',undefined,'ref');
+    card.append(node('h3',g.group),node('p',g.total+' photo(s) · '+g.pending+' en attente','muted'));
+    if(g.pending){const yes=node('button','Accepter le dossier','accept');yes.onclick=()=>safe(()=>acceptPending(g.group));card.append(yes)}
+    const details=node('details');details.append(node('summary','Afficher toutes les photos du dossier'));
+    for(const r of g.items)details.append(reference(r));
+    card.append(details);return card
+}
+async function refs(){
+    const r=await request('/api/reference-groups?offset='+offset+'&mode='+encodeURIComponent(mode));
+    if(offset>0&&!r.items.length){offset=Math.max(0,offset-10);return refs()}
+    $('ref-count').textContent=r.total+' dossier(s) · page '+(Math.floor(offset/10)+1);
+    $('ref-list').replaceChildren(...r.items.map(groupCard));
+    $('prev-page').disabled=offset===0;$('next-page').disabled=offset+10>=r.total
+}
+
 async function gallery(){
     const g=await request('/api/gallery');gallerySnapshot=g;$('view-grid').replaceChildren();
     $('gallery-state').textContent=g.views.length?'20 vues disponibles. Touchez une vue pour la sélectionner.':'Aucune galerie complète disponible.';
@@ -103,9 +117,10 @@ $('login-form').onsubmit=e=>{e.preventDefault();safe(async()=>{await request('/a
 $('pause-training').onclick=()=>safe(async()=>{await request('/api/control',{action:'pause'});await status();notice('Pause demandée à la fin du cycle')});
 $('resume-training').onclick=()=>safe(async()=>{await request('/api/control',{action:'resume'});await status();notice('Reprise autorisée')});
 $('refresh-status').onclick=()=>safe(status);$('refresh-refs').onclick=()=>safe(refs);
+$('accept-all').onclick=()=>safe(()=>acceptPending());
 $('filter').onchange=()=>{mode=$('filter').value;offset=0;safe(refs)};
-$('prev-page').onclick=()=>{offset=Math.max(0,offset-20);safe(refs)};
-$('next-page').onclick=()=>{offset+=20;safe(refs)};
+$('prev-page').onclick=()=>{offset=Math.max(0,offset-10);safe(refs)};
+$('next-page').onclick=()=>{offset+=10;safe(refs)};
 $('refresh-gallery').onclick=()=>safe(async()=>{await status();await gallery()});
 $('feedback-form').onsubmit=e=>{e.preventDefault();safe(async()=>{
     if(!gallerySnapshot?.preview_id||!gallerySnapshot.views.length)throw Error('Galerie indisponible');
