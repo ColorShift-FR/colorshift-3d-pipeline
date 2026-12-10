@@ -334,10 +334,10 @@ class Handler(BaseHTTPRequestHandler):
                 ident=path.removeprefix('/api/thumb/')
                 data=store.thumbnail(ident,parse_qs(url.query).get('original')==['1'])
                 return self.send_data(200,data,'image/jpeg') if data else self.error(404,'Image indisponible')
-            if path in ('/preview/index.html','/preview/photo-2k.png','/preview/brouillon.glb'):
+            if path in ('/preview/index.html','/preview/photo-2k.png','/preview/brouillon.glb','/preview/reference-pilot.html'):
                 name=path.rsplit('/',1)[1];p=safe_file(store.preview,name)
                 if not p:return self.error(404,'Aperçu indisponible')
-                mime={'index.html':'text/html; charset=utf-8','photo-2k.png':'image/png','brouillon.glb':'model/gltf-binary'}[name]
+                mime={'index.html':'text/html; charset=utf-8','reference-pilot.html':'text/html; charset=utf-8','photo-2k.png':'image/png','brouillon.glb':'model/gltf-binary'}[name]
                 return self.send_data(200,p.read_bytes(),mime,preview=True)
             return self.error(404,'Page inconnue')
         except (ValueError,TypeError):self.error(400,'Requête invalide')
