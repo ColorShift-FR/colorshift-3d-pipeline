@@ -9,11 +9,14 @@ from cs_v4_models import cameras,VIEWS20,PRIMARY,pose_features,MAX_REFS
 from photo.refine_2k import RefineStage,render_2k
 from photo.views9 import cameras9,reflect_pose
 from photo.spatial_volume import SpatialVolume
+from shared.expert import PhotoExpert
 VERSION=6
 SIZE=256
 class PhotoV5(nn.Module):
-    def __init__(self):
+    def __init__(self,expert=False):
         super().__init__()
+        self.expert=PhotoExpert() if expert else None
+        self.teacher_heads=nn.ModuleDict({'features':nn.Conv2d(64,384,1),'depth':nn.Conv2d(64,1,1)}) if expert else None
         self.view_embed=nn.Embedding(20,32)
         self.view_cond=nn.Linear(32,128,bias=False)
         self.view_seed=nn.Linear(32,32*8*8,bias=False)
@@ -52,7 +55,8 @@ class PhotoV5(nn.Module):
     def encode_maps(self,images):
         low=self.encoder(F.interpolate(images,size=(256,256),mode='bilinear',align_corners=False,antialias=True))
         high=self.detail_encoder(F.interpolate(images,size=(512,512),mode='bilinear',align_corners=False,antialias=True))
-        return low+high
+        maps=low+high
+        return self.expert(maps) if self.expert is not None else maps
     def reconstruct_observed(self,images):
         features=self.encode_maps(images)
         # Real photos without pose labels also teach the shared pixel decoder.
@@ -77,6 +81,8 @@ class PhotoV5(nn.Module):
         observed_keys={k for k in self.state_dict() if k.startswith('observed_head.')}
         expansion={k for k in self.state_dict() if k=='joint_hr_steps' or k.startswith(('detail_encoder.','capacity_decoder.','geometry.detail.')) or (k.startswith('hr_stages.') and '.capacity.' in k)}
         allowed=[a|b|c|d for a in (set(),head_keys,new_keys,head_keys|new_keys) for b in (set(),geometry_keys) for c in (set(),observed_keys) for d in (set(),expansion)]
+        expert_keys={k for k in self.state_dict() if k.startswith(('expert.','teacher_heads.'))}
+        allowed=allowed+[a|expert_keys for a in allowed]
         if unexpected or set(missing) not in allowed:raise ValueError('Incompatible Photo V6 checkpoint')
         return bool(missing)
     def encode(self,refs,refposes):
