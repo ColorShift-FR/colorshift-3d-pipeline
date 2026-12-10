@@ -208,3 +208,55 @@ def detail_fidelity(pred,target):
 def observed_detail_score(pred,target):
     """Error on held-out, exactly paired observed photographs; lower is better."""
     return float(detail_fidelity(pred,target))
+
+
+def photographic_components(pred,target):
+    """Target-relative detail/structure: no fixed wheel or window positions.
+    Compare composite RGB, local contrast and regional layout. Empty or smooth
+    targets do not force artificial edges. Values are dimensionless errors.
+    """
+    if pred.shape[-2:]!=target.shape[-2:]:
+        pred=F.interpolate(pred,size=target.shape[-2:],mode='bilinear',align_corners=False)
+    p,pa=rgb_alpha(pred);t,ta=rgb_alpha(target)
+    p=p.clamp(0,1)*pa+.5*(1-pa);t=t.clamp(0,1)*ta+.5*(1-ta)
+    m=(ta>.85).float()
+    sharp=[];deficit=[];structure=[]
+    for scale in (1,2,4):
+        pp,tt,mm=p,t,m
+        if scale>1:pp,tt,mm=(F.avg_pool2d(v,scale) for v in (pp,tt,mm))
+        mm=(mm>.95).float()
+        for k in (3,7):
+            def local(x):
+                mu=F.avg_pool2d(x,k,1,k//2,count_include_pad=False)
+                hp=x-mu
+                contrast=(F.avg_pool2d(x.square(),k,1,k//2,count_include_pad=False)-mu.square()).clamp_min(0).add(1e-6).sqrt()
+                return hp,contrast
+            ph,pc=local(pp);th,tc=local(tt)
+            w=(F.avg_pool2d(mm,k,1,k//2,count_include_pad=False)>.99).float()
+            denom=(tc*w).sum().detach()+.025*3*w.sum()+1e-6
+            sharp.append(((ph-th).abs()*w+.5*(pc-tc).abs()*w).sum()/denom)
+            deficit.append((F.relu(tc-pc)*w).sum()/denom)
+    # Spatial bins compare actual regional appearance (glass, wheels, lamps
+    # when present in the target) and foreground coverage, not invented parts.
+    for grid in (4,8,16):
+        fg=F.adaptive_avg_pool2d(ta,(grid,grid))
+        pred_fg=F.adaptive_avg_pool2d(pa,(grid,grid))
+        weight=fg.clamp(0,1)
+        rgb_p=F.adaptive_avg_pool2d(p*ta,(grid,grid))/fg.clamp_min(.03)
+        rgb_t=F.adaptive_avg_pool2d(t*ta,(grid,grid))/fg.clamp_min(.03)
+        structure.append(((rgb_p-rgb_t).abs()*weight).sum()/(3*weight.sum().clamp_min(1))+F.l1_loss(pred_fg,fg))
+    return torch.stack(sharp).mean(),torch.stack(structure).mean(),torch.stack(deficit).mean()
+
+def photographic_loss(pred,target):
+    sharp,structure,deficit=photographic_components(pred,target)
+    return 2*detail_fidelity(pred,target)+2*sharp+1.5*structure+.75*deficit
+
+def paired_view_structure(pred,target):
+    """Match changes between calibrated views, never require different views
+    to have identical shapes or features. Target order matters."""
+    p=resize(pred,64);t=resize(target,64)
+    changes=[]
+    for i in range(len(p)):
+        for j in range(i+1,len(p)):
+            changes.append(F.l1_loss(p[i]-p[j],t[i]-t[j]))
+    return torch.stack(changes).mean() if changes else p.new_zeros(())
