@@ -8,6 +8,7 @@ import torch
 from cs_v4_models import pose_features
 from cs_common_vehicles import is_common
 from cs_reference_identity import coherent_references
+from cs_angle_labels import angle
 def rgba(path,size=None):
     with Image.open(path) as im:
         im=im.convert('RGBA')
@@ -43,7 +44,7 @@ def exercises(rows,split,seed,limit=24,allow_self=False):
     groups.sort(key=lambda g:max(r.get('weak_mask_quality',{}).get('target_resolution',256) for r in by[g]),reverse=True)
     for group in preferred_order(groups,lambda g:g):
         pool=by[group].copy();rng.shuffle(pool)
-        pool.sort(key=lambda r:r.get('weak_mask_quality',{}).get('target_resolution',256),reverse=True)
+        pool.sort(key=lambda r:(angle(r) is not None,r.get('weak_mask_quality',{}).get('target_resolution',256)),reverse=True)
         used=0
         for target in pool:
             # A generation may contain distinct paint, body and conversion variants.
@@ -57,11 +58,11 @@ def real_tensors(exercise,device):
     refs,target,held=exercise
     # Neutralize the background for every exercise. Keep the native target resolution.
     inputs=torch.stack([reference(rgba(Path(r['target']),256)) for r in refs])[None].to(device)
-    poses=torch.stack([pose_features(None,True) for r in refs])[None].to(device)
+    poses=torch.stack([pose_features(angle(r),True) for r in refs])[None].to(device)
     return inputs,poses,rgba(Path(target['target'])),held
 
 def self_exercises(rows,split,seed,limit=8):
     pool=[r for r in rows if r['split']==split]
     random.Random(seed).shuffle(pool)
-    pool.sort(key=lambda r:r.get('weak_mask_quality',{}).get('target_resolution',256),reverse=True)
+    pool.sort(key=lambda r:(angle(r) is not None,r.get('weak_mask_quality',{}).get('target_resolution',256)),reverse=True)
     return [([r],r,False) for r in preferred_order(pool,lambda r:r['group'])[:limit]]
