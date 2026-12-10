@@ -120,7 +120,7 @@ class RandomPhotoTests(unittest.TestCase):
         import cs_random_references as collector
         from contextlib import ExitStack
         from types import SimpleNamespace
-        state=dict(schema=1,round=0,attempted=[],records=[],rejected=0,retry_after=0,preferred_provider='WIKIDATA_DIRECT_V1')
+        state=dict(schema=1,round=0,attempted=[],records=[],rejected=0,retry_after=0,carapi_retry_after=9999999999,preferred_provider='WIKIDATA_DIRECT_V1')
         rows=[dict(id=str(i),group_id='renault/clio',filename=f'Clio {i}.jpg') for i in range(3)]
         progress=[]
         with tempfile.TemporaryDirectory() as d,ExitStack() as stack:
