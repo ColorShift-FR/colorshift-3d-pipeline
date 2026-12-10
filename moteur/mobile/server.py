@@ -265,7 +265,7 @@ class Store:
             collection={}
         teachers=read_json(self.local/'teachers-v1'/'status.json',{})
         if not isinstance(teachers,dict) or not isinstance(worker,dict) or not worker.get('run_id') or teachers.get('run_id')!=worker.get('run_id'):teachers={}
-        teachers={k:teachers[k] for k in ('phase','cached','updated') if k in teachers}
+        teachers={k:teachers[k] for k in ('phase','cached','updated','error') if k in teachers}
         allowed=('status','done','total','accepted','retry_at','updated')
         acquisition={k:collection[k] for k in allowed if k in collection}
         keys=('status','phase','stage','cycle','batch','batches','weak_photos','weak_models',
