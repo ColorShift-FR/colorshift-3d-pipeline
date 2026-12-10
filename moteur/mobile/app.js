@@ -235,7 +235,7 @@ function pilotCard(r,options,i){
     const decisions={accepted:'Accepter',rejected:'Refuser',pending:'À contrôler',waiting:'Analyse en attente'};
     const why={not_analysed:'Aucun avis IA pour le moment',complete:'Véhicule complet et qualité jugée suffisante',incomplete:'Véhicule potentiellement coupé',multiple_vehicles:'Véhicules superposés ou gênants',detail_or_interior:'Détail ou intérieur',blurry_or_obscured:'Flou ou obstruction',not_real_photo:'Photo réelle incertaine',uncertain_quality:'Qualité incertaine',reference_changed:'Référence modifiée'};
     c.append(pair,node('h3','Proposition IA : '+(decisions[r.decision]||'Inconnue')),node('p',why[r.reason]||r.reason,'muted'));
-    c.append(node('p','Angle : '+(names[r.angle]||'Incertain'),r.angle==null?'muted':''));
+    c.append(node('p','Angle : '+(r.decision==='waiting'?'Non analysé':r.decision==='rejected'?'Non applicable':names[r.angle]||'Incertain après analyse'),r.angle==null?'muted':''));
     if(r.angle==null&&r.decision!=='rejected'&&r.candidate_angle!=null)c.append(node('p','Meilleure hypothèse non retenue : '+names[r.candidate_angle],'muted'));
     if(typeof r.mirror_agrees==='boolean')c.append(node('p','Test miroir : '+(r.mirror_agrees?'cohérent':'désaccord')+' · marge '+fmt(r.angle_margin)+' (non calibrée)','muted'));
     if(r.manual_angle!=null)c.append(node('p','Angle humain déjà enregistré : '+names[r.manual_angle],'muted'));
