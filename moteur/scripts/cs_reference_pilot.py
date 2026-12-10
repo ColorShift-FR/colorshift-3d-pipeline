@@ -1,5 +1,6 @@
 """Read-only pilot for the local reference corpus. No automatic labels are applied."""
-import hashlib,json,math,os,random,subprocess,sys,threading,time
+import hashlib,json,math,os,random,sys,threading,time
+from cs_aux_worker import AuxWorker
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 PILOT=ROOT/'local'/'mobile'/'reference-pilot.json'
@@ -117,28 +118,31 @@ def write_report(state,rows):
     out.parent.mkdir(parents=True,exist_ok=True)
     tmp=out.with_suffix('.tmp');tmp.write_text(body,encoding='utf-8');tmp.replace(out)
 
-class PilotWorker:
-    def __init__(self):self.proc=None
-    def __enter__(self):
-        # Also regenerate the offline report for already completed pilots.
-        if read_pilot().get('phase')=='READY' and (ROOT/'local'/'apprentissage'/'reference-pilot.html').is_file():return self
-        env={**os.environ,'CUDA_VISIBLE_DEVICES':'','OMP_NUM_THREADS':'2','MKL_NUM_THREADS':'2','HF_HUB_DISABLE_TELEMETRY':'1','HF_HUB_DOWNLOAD_TIMEOUT':'30'}
-        try:self.proc=subprocess.Popen([sys.executable,'-u',str(Path(__file__).resolve())],stdin=subprocess.PIPE,env=env)
-        except OSError:print('Test references indisponible ; apprentissage maintenu.',flush=True)
-        return self
-    def __exit__(self,*args):
-        if self.proc is None:return
-        try:self.proc.stdin.close()
+class PilotWorker(AuxWorker):
+    def __init__(self):
+        self.rows={}
+        super().__init__(Path(__file__).resolve(),'Test IA references',read_pilot,self.failed,complete=self.finished)
+    def finished(self):
+        return read_pilot().get('phase')=='READY' and (ROOT/'local'/'apprentissage'/'reference-pilot.html').is_file()
+    def observe_rows(self,rows):
+        self.rows={r['id']:r for r in rows}
+    def failed(self,code):
+        from cs_reference_download import save
+        d=read_pilot()
+        d.setdefault('items',[])
+        d.update(schema=1,model=MODEL,revision=REVISION,phase='ERROR',error=d.get('error') or 'EXIT_'+str(code),updated=time.time())
+        try:
+            save(PILOT,d)
+            if self.rows:write_report(d,self.rows)
         except OSError:pass
-        try:self.proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:self.proc.terminate();self.proc.wait()
 
 def run():
     from cs_parallel_collection import acquire_writer_lock
     from cs_reference_download import save
     from cs_random_references import valid_records,read_state
     guard=acquire_writer_lock(PILOT.with_suffix('.lock'))
-    if guard is None:return
+    if guard is None:
+        print('Test IA references : verrou deja occupe.',flush=True);return
     stop=threading.Event()
     def monitor():
         try:sys.stdin.buffer.read(1)
@@ -152,7 +156,8 @@ def run():
         except (OSError,ValueError):pass
     try:
         completed=state.get('phase')=='READY'
-        if not completed:publish('SCANNING')
+        if not completed:
+            publish('SCANNING');print('Test IA : verification des references locales.',flush=True)
         rows=valid_records(read_state())
         by_id={r['id']:r for r in rows}
         if completed:write_report(state,by_id);return
@@ -161,7 +166,7 @@ def run():
             if not picked:state['items']=[];publish('NO_REFERENCES');return
             state['selection']=[dict(id=r['id'],sha256=r['sha256'],mask_sha256=r['weak_mask_sha256']) for r in picked]
             state['items']=[]
-        publish('IMPORTING')
+        publish('IMPORTING');print('Test IA : initialisation Torch/Transformers.',flush=True)
         import torch
         from PIL import Image,ImageOps
         from transformers import AutoModel,AutoProcessor
@@ -178,7 +183,7 @@ def run():
             except FileNotFoundError:
                 hf_hub_download(repo_id=MODEL,revision=REVISION,filename=name,etag_timeout=10)
         if stop.is_set():publish('PAUSED');return
-        publish('LOADING',files_done=len(MODEL_FILES),current_file='')
+        publish('LOADING',files_done=len(MODEL_FILES),current_file='');print('Test IA : chargement SigLIP 2 en memoire.',flush=True)
         processor=AutoProcessor.from_pretrained(MODEL,revision=REVISION,trust_remote_code=False,local_files_only=True)
         model=AutoModel.from_pretrained(MODEL,revision=REVISION,trust_remote_code=False,use_safetensors=True,local_files_only=True).eval()
         done={x['id'] for x in state['items']}
@@ -198,6 +203,7 @@ def run():
                 with torch.inference_mode():scores=model(**inputs).logits_per_image.float().tolist()
                 result=propose(*scores)
             state['items'].append({**sel,**result});publish('ANALYSING')
+            print(f"Test IA : {len(state['items'])}/{len(state['selection'])} analysees.",flush=True)
         publish('READY')
         print('Test IA references : '+str(len(state['items']))+' propositions disponibles dans Mobile ; aucune appliquee.',flush=True)
     except Exception as exc:
