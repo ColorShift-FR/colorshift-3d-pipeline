@@ -12,7 +12,7 @@ from cs_v4_train import clone,Vehicles,score
 from cs_models import VIEWS
 from model3d.network import MeshV3
 from photo.network_v5 import PhotoV5,all_views9 as all_views,VERSION
-from photo.losses_v5 import appearance,angle_loss,view_quality9 as view_quality,target_quality,pose_accuracy,labelled_angle_loss,labelled_angle_accuracy,calibrated_geometry_loss
+from photo.losses_v5 import appearance,angle_loss,view_quality9 as view_quality,target_quality,pose_accuracy,labelled_angle_loss,labelled_angle_accuracy,calibrated_geometry_loss,detail_fidelity,observed_detail_score
 from cs_angle_labels import VIEWS as LABEL_VIEWS,attach_labels,valid_index,distant_indices,angle,training_label
 from photo.refine_2k import patch_loss,render_2k
 from photo.perceptual_v5 import load_perceptual
@@ -22,6 +22,7 @@ from cs_optim_state import pack_optim,restore_optim
 from cs_mesh_pretrain import practice as practice_mesh
 from cs_mesh_curriculum import cached_designs,photo_exercise
 from cs_teacher_cache import TeacherWorker,distill
+from cs_quality_restart import restart_once,MARKER
 from cs_reference_download import save
 from cs_training_dashboard import update as dashboard_update
 from cs_parallel_collection import Collector,STATUS as COLLECTION_STATUS
@@ -36,7 +37,7 @@ ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'v6-2k-weights'
 LEGACY=ROOT/'local'/'v5-weights'
 MODE='PHOTO_FIRST_POSE_2K_V6'
-METRICS_VERSION=13
+METRICS_VERSION=14
 ANGLE_LABELS=ROOT/'local'/'mobile'/'angle-labels'
 assert tuple(LEGACY_VIEWS)==LABEL_VIEWS[:20]
 COLLECTION_TIME_BUDGET=90
@@ -89,21 +90,24 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False,prepared
         # Reflect the entire exercise, never change the pose without its pixels.
         refs=refs.flip(-1);poses=reflect_pose(poses);target=target.flip(-1)
         if valid_index(label):label=mirrored_label(label)
-    low_target=F.interpolate(target[None],size=(min(256,target.shape[-1]),)*2,mode='area')[0].to(device)
+    native=getattr(model,'native_head',None) is not None
+    resolution=512 if native and target.shape[-1]>=512 else 256
+    low_target=F.interpolate(target[None],size=(min(resolution,target.shape[-1]),)*2,mode='area')[0].to(device)
     known=valid_index(label)
     if not validation and not known:
         # No camera evidence: reconstruct the observed photo with an auxiliary
         # head. Never turn a side photo into a target for a novel camera.
         observed_input=F.interpolate(target[None],size=(512,512),mode='area' if target.shape[-1]>=512 else 'bilinear',**({} if target.shape[-1]>=512 else {'align_corners':False}))[0].to(device)
-        observed=model.reconstruct_observed(reference(observed_input)[None])
+        observed=model.reconstruct_observed(reference(observed_input)[None],resolution=resolution) if native else model.reconstruct_observed(reference(observed_input)[None])
         loss=appearance(observed,low_target[None])
+        if native:loss=loss+1.5*detail_fidelity(observed,low_target[None])
         if perceptual is not None:
             lp,sim=perceptual(F.interpolate(observed,size=low_target.shape[-2:],mode='bilinear',align_corners=False),low_target[None]);loss=loss+.25*lp+.2*(1-sim)
         level=0
         if target.shape[-1]>=512 and rng is not None:
             # Zero pose denotes the independent observed-photo task, not a
             # camera angle. Only the appearance encoder/head and HR stages learn.
-            hr,level=patch_loss(model,observed,observed.new_zeros((1,4)),target,rng,joint=True,patches=2,full_512=True)
+            hr,level=patch_loss(model,observed,observed.new_zeros((1,4)),target,rng,joint=True,patches=1 if native else 2,full_512=True)
             if level:loss=loss+hr
         return loss,refs,poses,target,{'hr_level':level,'unposed':True}
     if known:j=nearest9(LABEL_VIEWS[label])
@@ -112,11 +116,11 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False,prepared
         with torch.no_grad():
             guesses=all_views(model,refs,poses,resolution=128)[0]
             j=min(range(8),key=lambda i:float(appearance(guesses[i:i+1],low_target[None],align=True)))
-    pred=model(refs,cameras(device)[None,j:j+1],poses)[0]
+    pred=model(refs,cameras(device)[None,j:j+1],poses,resolution=resolution)[0]
     # Compare at native 256 when available; the canonical crop at native
     # scale is already stored by the collector. No fabricated high-res targets.
     from shared.weak import canonical
-    size=min(256,target.shape[-1])
+    size=min(resolution,target.shape[-1])
     p=canonical(pred[0],size)[None];t=canonical(low_target,size)[None]
     # Catalogue cutouts already share a centered canvas. Cropping predictions
     # to their own mask alone hides size and framing errors from the optimizer.
@@ -129,6 +133,8 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False,prepared
         # exact foreground, not just a plausible average silhouette.
         loss=appearance(raw,low_target[None])+aligned_loss
     if manual and not validation:loss=loss+2*calibrated_geometry_loss(raw,low_target[None])
+    if native and not validation:
+        loss=loss+(1.0*detail_fidelity(p,t) if held else 1.5*detail_fidelity(raw,low_target[None]))
     metrics=target_quality(raw,low_target[None])
     if manual:
         negatives=[k for k,(az,el) in enumerate(VIEWS20) if k!=j and (min((az-VIEWS20[j][0])%360,(VIEWS20[j][0]-az)%360)>=90 or abs(el-VIEWS20[j][1])>=45)]
@@ -155,7 +161,7 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False,prepared
         base=pred
         pose=cameras(device)[j:j+1]
         seed=rng.randrange(2**30)
-        hr,level=patch_loss(model,base,pose,native,random.Random(seed),last_only=validation,joint=not validation,patches=2,full_512=True)
+        hr,level=patch_loss(model,base,pose,native,random.Random(seed),last_only=validation,joint=not validation,patches=2 if validation or not native else 1,full_512=True)
         metrics['hr_level']=level
         if level:
             if validation and level==3:
@@ -200,7 +206,7 @@ def evaluate(model,manifest,rows,held,device,perceptual=None):
     for ex in held:
         loss,refs,poses,target,m=real_loss(model,ex,device,perceptual,rng,validation=True)
         real.append(float(loss));m['group']=model_group(ex[1]['group']);photo.append(m)
-        q.append(view_quality(all_views(model,refs,poses,resolution=256)[0]))
+        q.append(view_quality(all_views(model,refs,poses,chunk=1,resolution=512 if model.native_head is not None else 256)[0]))
     def mean(rows,key,default=None):
         return sum(x[key] for x in rows)/len(rows) if rows and all(key in x for x in rows) else default
     hr=[m for m in photo if 'hr_loss' in m]
@@ -248,7 +254,7 @@ def load_photo(path,ds,device,resume_state=None,expert=False):
         if resume_state is not None:resume_state['optimizer']=c.get('optimizer')
         if resume_state is not None:resume_state['teacher_updates']=int(c.get('metrics',{}).get('teacher_updates',0))
         return model.to(device),int(c['cycle'])
-    if path.name=='working.pt' and (LEGACY/'working.pt').is_file():
+    if path.name=='working.pt' and not (path.parent/MARKER).exists() and (LEGACY/'working.pt').is_file():
         old=torch.load(LEGACY/'working.pt',map_location='cpu',weights_only=True)
         if old.get('version')==5 and old.get('dataset')==ds and old.get('origin')=='COLORSHIFT_RANDOM_INIT':
             missing,unexpected=model.load_state_dict(old['weights'],strict=False)
@@ -267,9 +273,9 @@ def preview(model,mesh,ex,manifest,row,device,status):
         if int(model.hr_steps[2])>0:
             with torch.no_grad():
                 pose=cameras(device)[:1]
-                base=model(refs,pose[None],poses)[:,0]
+                base=model(refs,pose[None],poses,resolution=512 if model.native_head is not None else 256)[:,0]
                 hr_example=render_2k(model,base,pose)
-        publish_preview(model,mesh,refs,poses,name,status,meta,view_fn=all_views,heldout=target,photo_gate=view_quality,hr_example=hr_example,camera_views=VIEWS20)
+        publish_preview(model,mesh,refs,poses,name,status,meta,view_fn=lambda m,r,p:all_views(m,r,p,chunk=1,resolution=512 if m.native_head is not None else 256),heldout=target,photo_gate=view_quality,hr_example=hr_example,camera_views=VIEWS20)
         return True
     except Exception as e:print('Apercu V5 indisponible : '+type(e).__name__,flush=True);return False
 def mobile_stop_requested():
@@ -306,6 +312,8 @@ def main():
     if not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
     WEIGHTS.mkdir(parents=True,exist_ok=True);device='cuda';torch.manual_seed(42)
     perceptual=load_perceptual(device)
+    if restart_once(WEIGHTS,ROOT/'local'/'apprentissage'):
+        print('V14 : nouveau reseau Photo et optimiseur, cycle 0 ; ancienne experience archivee dans pre-v14.',flush=True)
     init_preview()
     manifest=build_prior(PRIOR_ROOT,count=60,seed=2026,size=64);ds=digest(manifest);data=load_manifest(manifest)
     prior={s:[r for r in data['samples'] if r['split']==s] for s in ('train','validation','test')}
@@ -338,7 +346,7 @@ def main():
     if restore_optim(model,opt,resume_state.pop('optimizer',None),allow_expansion=True):
         print(f'Etat optimiseur Photo restaure (cycle {cycle}).',flush=True)
     else:print(f'Optimiseur Photo initialise (poids du cycle {cycle} conserves).',flush=True)
-    print(f'Photo V13 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; supervision 512 / 1024 / 2048.',flush=True)
+    print(f'Photo V14 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; decodeur natif 512 / raffinement 1024 / 2048.',flush=True)
     validation_cache=None
     with Collector(a.budget) as collector, TeacherWorker():
         while not a.cycles or run<a.cycles:
@@ -404,9 +412,11 @@ def main():
                     best,_=load_photo(best_path,ds,device,expert=True);previous=evaluate(best,manifest,prior['validation'],val,device,perceptual);del best
             model.train();tasks=prior['train'].copy();rng.shuffle(tasks)
             rich_root=WEIGHTS/'mesh-rich-v1';rich=cached_designs(rich_root);rng.shuffle(rich)
-            # One real step for one calibrated step; no artificial fixed 20-photo limit.
-            real_pool_size=len(annotated)+len(unknown)
-            steps=64 if not tr else max(64,2*real_pool_size)
+            # Two real exercises per calibrated exercise. Retain geometry practice,
+            # but prioritize actual photographic textures over simplified renders.
+            real_pool_size=len(real_schedule)
+            steps=64 if not tr else max(48,3*math.ceil(real_pool_size/2))
+            real_index=0
             # Prefer actual high-resolution targets in the real-photo exercises.
             # The exercise selectors already prioritize ordinary vehicles and native detail.
             dashboard(sync=False,phase='TRAINING',batch=0,batches=steps)
@@ -415,16 +425,17 @@ def main():
                 for i in range(steps):
                     opt.zero_grad(set_to_none=True)
                     hr_level=0;teacher_used=False
-                    if tr and i%2==0:
-                        ex=real_schedule[(i//2)%len(real_schedule)]
+                    if tr and i%3!=2:
+                        ex=real_schedule[real_index%len(real_schedule)]
                         prepared=next_real.result()
                         # Keep only one upcoming example in RAM, never stage GPU tensors.
-                        next_real=loader_pool.submit(real_tensors,real_schedule[(i//2+1)%len(real_schedule)],'cpu',True) if i+2<steps else None
+                        real_index+=1
+                        next_real=loader_pool.submit(real_tensors,real_schedule[real_index%len(real_schedule)],'cpu',True) if i+1<steps and (i+1<steps-1 or (i+1)%3!=2) else None
                         loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng,prepared=prepared);hr_level=m['hr_level'];kind='apparence sans pose' if m.get('unposed') else 'photo reelle avec angle'
                         teaching=distill(model,ex[1],prepared[2],device)
                         if teaching is not None:loss=loss+.30*teaching;kind+=' + professeurs';teacher_used=True 
                     else:
-                        synthetic_index=i//2 if tr else i
+                        synthetic_index=i//3 if tr else i
                         if rich and synthetic_index%4==0:
                             refs,poses,cam,target,occupancy=photo_exercise(rich_root,rich[(synthetic_index//4)%len(rich)],rng,device,unknown_refs=(synthetic_index%8==0))
                         else:
@@ -438,12 +449,17 @@ def main():
                         outputs,geom=model.forward_with_geometry(refs,cam,poses,occupancy)
                         pred=outputs[0]
                         loss=appearance(pred,target)+4*calibrated_geometry_loss(pred,target)+3*geom+.25*F.cross_entropy(logits,indices);kind='volume + 3 angles calibres'
+                        # Periodic camera-conditioned 512 path supervision from calibrated
+                        # targets: compare only at their true resolution, never fabricated detail.
+                        if synthetic_index%4==0:
+                            high=model(refs,cam[:,:1],poses,resolution=512)[0]
+                            loss=loss+.5*appearance(F.interpolate(high,size=target.shape[-2:],mode='area'),target[:1])
                     if not torch.isfinite(loss):raise ValueError('Nonfinite V5 loss')
                     loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True);opt.step()
                     if teacher_used:teacher_updates+=1
                     if hr_level:
                         model.hr_steps[:hr_level]+=1;model.joint_hr_steps[:hr_level]+=1
-                    print(f'Photo V13 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {float(loss.detach()):.4f}',flush=True)
+                    print(f'Photo V14 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {float(loss.detach()):.4f}',flush=True)
                     dashboard(batch=i+1,batches=steps,train_loss=float(loss.detach()),collection_retry_seconds=0)
             opt.zero_grad(set_to_none=True)
             dashboard(phase='VALIDATION')
