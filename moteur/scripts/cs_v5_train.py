@@ -18,6 +18,7 @@ from photo.refine_2k import patch_loss,render_2k
 from photo.perceptual_v5 import load_perceptual
 from photo.data_v5 import rgba,reference,exercises,real_tensors,self_exercises
 from train_colorshift import atomic_torch
+from cs_optim_state import pack_optim,restore_optim
 from cs_reference_download import save
 from cs_training_dashboard import update as dashboard_update
 from cs_parallel_collection import Collector,STATUS as COLLECTION_STATUS
@@ -230,14 +231,18 @@ def ready(m):
             and m.get('texture_ratio') is not None and .5<=m['texture_ratio']<=2.
             and m.get('lpips') is not None and m['lpips']<=.25
             and m.get('dino') is not None and m['dino']>=.75)
-def checkpoint(path,model,ds,cycle,metrics):
-    atomic_torch(path,dict(version=VERSION,dataset=ds,stage='photo',origin='COLORSHIFT_RANDOM_INIT',weights=clone(model),cycle=cycle,metrics=metrics,training_mode=MODE))
-def load_photo(path,ds,device):
+def checkpoint(path,model,ds,cycle,metrics,optim=None):
+    data=dict(version=VERSION,dataset=ds,stage='photo',origin='COLORSHIFT_RANDOM_INIT',weights=clone(model),cycle=cycle,metrics=metrics,training_mode=MODE)
+    if optim is not None:data['optimizer']=pack_optim(model,optim)
+    atomic_torch(path,data)
+def load_photo(path,ds,device,resume_state=None):
     model=PhotoV5()
     if path.is_file():
         c=torch.load(path,map_location='cpu',weights_only=True)
         if c.get('version')!=VERSION or c.get('dataset')!=ds or c.get('origin')!='COLORSHIFT_RANDOM_INIT':raise ValueError('Incompatible V5 checkpoint')
-        if model.load_compatible(c['weights']):print('Poids conserves ; nouveaux parametres compatibles initialises.',flush=True)
+        migrated=model.load_compatible(c['weights'])
+        if migrated:print('Poids conserves ; nouveaux parametres compatibles initialises.',flush=True)
+        elif resume_state is not None:resume_state['optimizer']=c.get('optimizer')
         return model.to(device),int(c['cycle'])
     if path.name=='working.pt' and (LEGACY/'working.pt').is_file():
         old=torch.load(LEGACY/'working.pt',map_location='cpu',weights_only=True)
@@ -314,8 +319,12 @@ def main():
             temp=dest.with_suffix('.tmp')
             shutil.copyfile(source,temp);temp.replace(dest)
             print('Sauvegarde avant V11 : '+name,flush=True)
-    model,cycle=load_photo(WEIGHTS/'working.pt',ds,device)
+    resume_state={}
+    model,cycle=load_photo(WEIGHTS/'working.pt',ds,device,resume_state=resume_state)
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4);run=0
+    if restore_optim(model,opt,resume_state.pop('optimizer',None)):
+        print(f'Etat optimiseur Photo restaure (cycle {cycle}).',flush=True)
+    else:print(f'Optimiseur Photo initialise (poids du cycle {cycle} conserves).',flush=True)
     print(f'Photo V11 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; supervision 512 / 1024 / 2048.',flush=True)
     validation_cache=None
     with Collector(a.budget) as collector:
@@ -418,7 +427,7 @@ def main():
                     dashboard(batch=i+1,batches=steps,train_loss=float(loss.detach()),collection_retry_seconds=0)
             dashboard(phase='VALIDATION')
             metrics=evaluate(model,manifest,prior['validation'],val,device,perceptual)
-            checkpoint(WEIGHTS/'working.pt',model,ds,cycle,metrics)
+            checkpoint(WEIGHTS/'working.pt',model,ds,cycle,metrics,optim=opt)
             accepted=previous is None or (ready(metrics) and not ready(previous)) or (ready(metrics)==ready(previous) and objective(metrics)<objective(previous))
             if accepted:checkpoint(best_path,model,ds,cycle,metrics)
             elif best_path.is_file() and not cached:
@@ -439,16 +448,23 @@ def main():
                 mesh_path=WEIGHTS/'mesh9.pt'
                 mesh_work=WEIGHTS/'mesh9-working.pt'
                 resume=mesh_work if mesh_work.is_file() else mesh_path
+                mesh_optimizers={}
                 if resume.is_file():
                     c=torch.load(resume,map_location='cpu',weights_only=True)
-                    if c.get('dataset')==ds:mesh.load_state_dict(c['weights'])
+                    if c.get('dataset')==ds:
+                        mesh.load_state_dict(c['weights'])
+                        mesh_optimizers=c.get('optimizers',{}) or {}
+                    del c
                 loader=DataLoader(Vehicles9(manifest,data['samples'],'train'),batch_size=1,shuffle=True)
                 # Calibrated prior only: no unverified real target occupancy.
                 dashboard(stage='mesh',focus='both',phase='TRAINING')
-                score(mesh,loader,'mesh','cuda',optim=torch.optim.AdamW(mesh.parameters(),lr=1e-4))
+                mesh_opt=torch.optim.AdamW(mesh.parameters(),lr=1e-4)
+                if restore_optim(mesh,mesh_opt,mesh_optimizers.pop('calibrated',None)):print('Etat optimiseur 3D calibre restaure.',flush=True)
+                score(mesh,loader,'mesh','cuda',optim=mesh_opt)
                 # Adapt only on generated batches passing the same per-vehicle gate.
                 from cs_models import mesh_loss
                 mesh.train();mopt=torch.optim.AdamW(mesh.parameters(),lr=5e-5);used=0
+                if restore_optim(mesh,mopt,mesh_optimizers.pop('adaptation',None)):print('Etat optimiseur 3D adaptation restaure.',flush=True)
                 for refs,poses,_,vox in loader:
                     views=all_views(retained,refs.to(device),poses.to(device),resolution=256)
                     if not view_quality(views[0])['passed']:continue
@@ -462,7 +478,8 @@ def main():
                         p=mesh(v).sigmoid().cpu()>.5;t=vox>.5
                         values.append(float((p&t).sum()/(p|t).sum().clamp_min(1)))
                 candidate_mesh=dict(metrics_version=METRICS_VERSION,version=VERSION,dataset=ds,stage='mesh',origin='COLORSHIFT_RANDOM_INIT',weights=clone(mesh),photo_cycle=photo_cycle,validation_iou=sum(values)/len(values) if values else 0.)
-                atomic_torch(mesh_work,candidate_mesh)
+                atomic_torch(mesh_work,{**candidate_mesh,'optimizers':{'calibrated':pack_optim(mesh,mesh_opt),'adaptation':pack_optim(mesh,mopt)}})
+                del mesh_opt,mopt
                 if used and len(values)>=4 and candidate_mesh['validation_iou']>=.60:
                     previous_mesh=torch.load(mesh_path,map_location='cpu',weights_only=True) if mesh_path.is_file() else {}
                     if previous_mesh.get('metrics_version')!=METRICS_VERSION or previous_mesh.get('photo_cycle')!=photo_cycle or candidate_mesh['validation_iou']>=previous_mesh.get('validation_iou',0):atomic_torch(mesh_path,candidate_mesh)
