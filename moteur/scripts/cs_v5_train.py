@@ -41,10 +41,17 @@ def collection_retry_delay(status,state,now=None):
     return 0
 
 def calibrated(manifest,row,rng,device,unknown_refs=False):
-    first=rng.randrange(20)
-    az,el=VIEWS20[first]
-    candidates=[j for j,(a,e) in enumerate(VIEWS20) if min((a-az)%360,(az-a)%360)>=90 or abs(e-el)>=40]
-    targets=[first,rng.choice(candidates)]
+    # Balanced supervision for opposite, quarter-turn and elevation changes.
+    pairs={'opposite':[], 'turn':[], 'height':[]}
+    for i,(a,e) in enumerate(VIEWS20):
+        for j,(b,f) in enumerate(VIEWS20):
+            if i>=j:continue
+            delta=min((a-b)%360,(b-a)%360)
+            if delta==180 and e==f:pairs['opposite'].append((i,j))
+            elif 45<=delta<=120 and abs(e-f)<=20:pairs['turn'].append((i,j))
+            elif delta==0 and abs(e-f)>=20:pairs['height'].append((i,j))
+    targets=list(rng.choice(rng.choice([p for p in pairs.values() if p])))
+    rng.shuffle(targets)
     ref_indices=rng.sample([j for j in range(20) if j not in targets],rng.choice([2,4]))
     refs=torch.stack([reference(rgba(safe_path(manifest.parent,row['images'][VIEWS.index(VIEWS20[j])]),256)) for j in ref_indices])[None].to(device)
     poses=torch.stack([pose_features(None,True) if unknown_refs else pose_features(VIEWS20[j]) for j in ref_indices])[None].to(device)
