@@ -42,7 +42,9 @@ def exercises(rows,split,seed,limit=24,allow_self=False):
         if r['split']==split:by[r['group']].append(r)
     rng=random.Random(seed);groups=list(by);rng.shuffle(groups);out=[]
     groups.sort(key=lambda g:max(r.get('weak_mask_quality',{}).get('target_resolution',256) for r in by[g]),reverse=True)
-    for group in preferred_order(groups,lambda g:g):
+    ordered=preferred_order(groups,lambda g:g)
+    ordered.sort(key=lambda g:any(angle(r) is not None for r in by[g]),reverse=True)
+    for group in ordered:
         pool=by[group].copy();rng.shuffle(pool)
         pool.sort(key=lambda r:(angle(r) is not None,r.get('weak_mask_quality',{}).get('target_resolution',256)),reverse=True)
         used=0
@@ -65,4 +67,6 @@ def self_exercises(rows,split,seed,limit=8):
     pool=[r for r in rows if r['split']==split]
     random.Random(seed).shuffle(pool)
     pool.sort(key=lambda r:(angle(r) is not None,r.get('weak_mask_quality',{}).get('target_resolution',256)),reverse=True)
-    return [([r],r,False) for r in preferred_order(pool,lambda r:r['group'])[:limit]]
+    ordered=preferred_order(pool,lambda r:r['group'])
+    ordered.sort(key=lambda r:angle(r) is not None,reverse=True)
+    return [([r],r,False) for r in ordered[:limit]]
