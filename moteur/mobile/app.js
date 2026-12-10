@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 let offset=0,mode='pending',snapshot=null,gallerySnapshot=null,active='dashboard',busy=false,signedIn=false,programSubmitting=false;
-let previewOptions=[],previewPending=false;
+let previewOptions=[],previewPending=false,angleOptions=[];
 const notice=s=>{$('notice').textContent=s};
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function showLogin(){signedIn=false;$('workspace').hidden=true;$('login').hidden=false;$('connection').textContent='Connexion requise';$('ref-list').replaceChildren();snapshot=null;gallerySnapshot=null;$('view-grid').replaceChildren()}
@@ -38,7 +38,7 @@ async function status(){
     $('mesh').textContent=d.photo_gate==='PASSED'?'Porte Photo franchie · vérifier le résultat 3D': 'En attente de validation Photo';
     $('open-2k').hidden=!s.has_2k;$('download-mesh').hidden=!s.has_mesh;
     $('metrics').replaceChildren();
-    for(const [label,value] of [['Références',fmt(d.weak_photos)],['Modèles',fmt(d.weak_models)],['Exercices 2K',fmt(d.photo_hr_2k_steps??m.hr_2k_steps)],['Angles calibrés',pct(m.pose_accuracy)],['Détail',fmt(m.detail)],['Textures',pct(m.texture_ratio)],['Perte 2K',fmt(m.hr_loss)],['Perte photo',fmt(m.heldout_loss)],['Validation',pct(m.passed_fraction)]]){
+    for(const [label,value] of [['Références',fmt(d.weak_photos)],['Modèles',fmt(d.weak_models)],['Exercices 2K',fmt(d.photo_hr_2k_steps??m.hr_2k_steps)],['Angles synthétiques',pct(m.pose_accuracy)],['Angles réels annotés (validation)',fmt(m.real_angle_count)],['Angles réels corrects',pct(m.real_angle_accuracy)],['Détail',fmt(m.detail)],['Textures',pct(m.texture_ratio)],['Perte 2K',fmt(m.hr_loss)],['Perte photo',fmt(m.heldout_loss)],['Validation',pct(m.passed_fraction)]]){
         const el=node('div',undefined,'metric');el.append(node('span',label,'muted'),node('strong',value));$('metrics').append(el)
     }
 }
@@ -88,6 +88,13 @@ function reference(r){
     const select=node('select');select.setAttribute('aria-label','Motif de rejet');
     for(const [value,label] of reasons){const o=node('option',label);o.value=value;select.append(o)}
     card.append(select);
+    const angleSelect=node('select');angleSelect.setAttribute('aria-label','Angle réel de la référence');
+    const unknown=node('option','Angle inconnu');unknown.value='';angleSelect.append(unknown);
+    for(const opt of angleOptions){const o=node('option',opt.label);o.value=String(opt.index);angleSelect.append(o)}
+    angleSelect.value=r.angle_index===null||r.angle_index===undefined?'':String(r.angle_index);
+    const angleSave=node('button','Enregistrer l’angle','secondary');angleSave.disabled=r.decision==='rejected'||r.mask_review==='REJECTED';
+    angleSave.onclick=()=>safe(async()=>{angleSave.disabled=true;try{const value=angleSelect.value===''?null:Number(angleSelect.value);await request('/api/angle-label',{id:r.id,angle:value});notice('Angle enregistré : prochain cycle.');if(mode==='angles')await refs();}finally{angleSave.disabled=false}});
+    card.append(node('p','Angle de prise de vue · côté du véhicule','muted'),angleSelect,angleSave);
     const actions=node('div',undefined,'actions'),yes=node('button','Accepter','accept'),no=node('button','Refuser','danger'),undo=node('button','Annuler l’avis','secondary');
     const buttons=[yes,no,undo];yes.onclick=()=>decision(r.id,'accepted','',buttons);no.onclick=()=>decision(r.id,'rejected',select.value,buttons);undo.onclick=()=>decision(r.id,'pending','',buttons);
     actions.append(yes,no);if(r.decision!=='pending')actions.append(undo);card.append(actions);return card
@@ -109,6 +116,7 @@ function groupCard(g){
 async function refs(){
     const r=await request('/api/reference-groups?offset='+offset+'&mode='+encodeURIComponent(mode));
     if(offset>0&&!r.items.length){offset=Math.max(0,offset-10);return refs()}
+    angleOptions=r.angle_options||[];
     $('ref-count').textContent=r.total+' dossier(s) · page '+(Math.floor(offset/10)+1);
     $('ref-list').replaceChildren(...r.items.map(groupCard));
     $('prev-page').disabled=offset===0;$('next-page').disabled=offset+10>=r.total
