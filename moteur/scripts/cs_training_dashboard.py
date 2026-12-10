@@ -20,9 +20,9 @@ ENUMS={
     'variant':{'silhouette','robust_views','standard'},
     'observation':{'NO_LIBRARY','NOT_APPROVED','LIBRARY_UNAVAILABLE','WAITING_FOR_DATA','MORE_PHOTOS','ALL_SEEN','NO_NEW_PHOTOS','BLOCKED','RUNNING','REHEARSAL'},
 }
-COUNTS={'cycle','epoch','epochs','batch','batches','samples','references_seen','references_total','accepted','rejected','consecutive_rejections','elapsed_seconds','observation_pass','web_pending','web_approved','web_rejected','web_brands','weak_photos','weak_models','weak_validation','weak_test','weak_cycles','photo_heldout_groups','photo_hr_2k_steps','photo_hr_val_count','wait_seconds','collection_retry_seconds','collection_candidates_done','collection_candidates_total','collection_accepted'}
+COUNTS={'cycle','epoch','epochs','batch','batches','samples','references_seen','references_total','accepted','rejected','consecutive_rejections','elapsed_seconds','observation_pass','web_pending','web_approved','web_rejected','web_brands','weak_photos','weak_models','weak_validation','weak_test','weak_cycles','photo_heldout_groups','photo_hr_2k_steps','photo_hr_val_count','wait_seconds','collection_retry_seconds','collection_candidates_done','collection_candidates_total','collection_accepted','photo_real_angle_count'}
 SCORES={'photo','mesh_reference','mesh_generated'}
-LOSSES={'train_loss','validation_loss','observation_before','observation_after','observation_best','visual_before','visual_candidate','visual_best','flow_loss','weak_photo_loss','weak_mesh_loss','photo_heldout','photo_diversity','photo_detail','photo_pose_accuracy','photo_hr_loss','photo_hr_baseline'}
+LOSSES={'train_loss','validation_loss','observation_before','observation_after','observation_best','visual_before','visual_candidate','visual_best','flow_loss','weak_photo_loss','weak_mesh_loss','photo_heldout','photo_diversity','photo_detail','photo_pose_accuracy','photo_hr_loss','photo_hr_baseline','photo_real_angle_accuracy'}
 def number(v,lo,hi):
     return type(v) in (float,int) and math.isfinite(v) and lo<=v<=hi
 def sanitize(data):
