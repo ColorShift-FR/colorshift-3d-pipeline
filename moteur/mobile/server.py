@@ -172,7 +172,8 @@ class Store:
         # Only named aggregate fields; never expose local paths, raw logs or secrets.
         d=s.get('data',{});m=report.get('metrics',{})
         keys=('status','phase','stage','cycle','batch','batches','weak_photos','weak_models',
-              'weak_validation','photo_gate','photo_hr_2k_steps','photo_pose_accuracy','train_loss','validation_loss')
+              'weak_validation','photo_gate','photo_hr_2k_steps','photo_pose_accuracy','train_loss','validation_loss',
+              'collection_status','wait_seconds','collection_retry_seconds','collection_candidates_done','collection_candidates_total','collection_accepted')
         metrics=('metrics_version','heldout_loss','diversity','detail','texture_ratio','iou','rgb_error',
                  'pose_accuracy','hr_2k_steps','hr_val_count','hr_loss','hr_baseline','lpips','dino','passed_fraction')
         return dict(data={k:d[k] for k in keys if k in d},metrics={k:m[k] for k in metrics if k in m},
