@@ -152,6 +152,23 @@ def preview(model,mesh,ex,manifest,row,device,status):
                 hr_example=render_2k(model,base,pose)
         publish_preview(model,mesh,refs,poses,name,status,meta,view_fn=all_views,heldout=target,photo_gate=view_quality,hr_example=hr_example)
     except Exception as e:print('Apercu V5 indisponible : '+type(e).__name__,flush=True)
+def wait_for_mobile_resume():
+    # A pause takes effect only at a cycle boundary, after saved weights.
+    import json
+    flag=ROOT/'local'/'mobile'/'control.json'
+    announced=False
+    while True:
+        try:paused=json.loads(flag.read_text(encoding='utf-8')).get('pause_requested') is True
+        except (OSError,ValueError,AttributeError):paused=False
+        if not paused:
+            if announced:dashboard(force=True,status='RUNNING',phase='CYCLE_DONE')
+            return
+        if not announced:
+            print('ColorShift Mobile : pause au point de sauvegarde. Reprendre depuis le mobile.',flush=True)
+            announced=True
+        dashboard(status='WAITING',phase='CYCLE_DONE')
+        time.sleep(5)
+
 def main():
     p=argparse.ArgumentParser();p.add_argument('--cycles',type=int,default=0);p.add_argument('--budget',type=int,default=8);p.add_argument('--pause',type=int,default=120);a=p.parse_args()
     if a.cycles<0 or not 1<=a.budget<=12 or a.pause<30:raise ValueError('Invalid limits')
@@ -164,6 +181,7 @@ def main():
     model,cycle=load_photo(WEIGHTS/'working.pt',ds,device)
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4);run=0
     while not a.cycles or run<a.cycles:
+        wait_for_mobile_resume()
         if shutil.disk_usage(WEIGHTS).free<MIN_FREE:dashboard(force=True,status='DISK_LOW',phase='FINISHED');return 2
         model.cpu()
         if perceptual is not None:perceptual.cpu()
