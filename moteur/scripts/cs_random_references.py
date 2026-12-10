@@ -13,6 +13,7 @@ from cs_reference_download import CONFIG,default_library,save,sha,license_id,tru
 from cs_web_quality import near_duplicate
 from cs_web_photos import BAD_TITLE
 from cs_common_vehicles import is_common
+from cs_reference_identity import coherent_groups,author_key
 ROOT=Path(__file__).resolve().parents[1]
 AUTO=ROOT/'local'/'v4-auto'
 CACHE=HOME/'learning-cache'
@@ -44,13 +45,15 @@ def split_for(group):
     h=int(hashlib.sha256(model_group(group).encode('utf-8')).hexdigest()[:8],16)%10
     return 'validation' if h==8 else ('test' if h==9 else 'train')
 
-def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1,priority=None,known_groups=(),complete_groups=()):
+def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1,priority=None,known_groups=(),complete_groups=(),preferred_authors=None):
     """Prefer everyday models, preserving deterministic model-level splits and diversity."""
     if limit<=0:return []
     if not 1<=per_group<=5:raise ValueError('Reference group limit')
     with sqlite3.connect(db) as con:
         con.row_factory=sqlite3.Row
         rows=[dict(r) for r in con.execute('SELECT * FROM photos') if str(r['id']) not in attempted and not unsuitable_title(r['filename'])]
+    preferred_authors=preferred_authors or {}
+    def same_author(r):return author_key(r) in preferred_authors.get(r['group_id'],set())
     by=defaultdict(list)
     for r in rows:by[model_group(r['group_id'])].append(r)
     rng=random.Random(seed)
@@ -60,14 +63,14 @@ def random_candidates(db,attempted,seed,limit=MAX_TRIES,per_group=1,priority=Non
         anchor=rng.choice(hi if hi and rng.random()<.85 else items)
         same=[r for r in items if r['group_id']==anchor['group_id'] and r['id']!=anchor['id']]
         rng.shuffle(same)
-        same.sort(key=lambda r:max(r.get('width',0),r.get('height',0))>=2400,reverse=True)
+        same.sort(key=lambda r:(bool(author_key(anchor) and author_key(r)==author_key(anchor)),max(r.get('width',0),r.get('height',0))>=2400),reverse=True)
         pools[split_for(g)].append([anchor]+same[:per_group-1])
     for pool in pools.values():rng.shuffle(pool)
     if priority in pools:
         complete=set(complete_groups);known=set(known_groups)
         completion=[r for r in rows if r['group_id'] in complete and split_for(r['group_id'])==priority]
         rng.shuffle(completion)
-        completion.sort(key=lambda r:max(r.get('width',0),r.get('height',0))>=2400,reverse=True)
+        completion.sort(key=lambda r:(same_author(r),max(r.get('width',0),r.get('height',0))>=2400),reverse=True)
         fresh=[r for group in pools[priority] if model_group(group[0]['group_id']) not in known for r in group[:1]]
         # Complete ordinary vehicle groups first, then discover new ones.
         for pool in ([r for r in completion if is_common(r['group_id'])],
@@ -301,21 +304,26 @@ def collect_round(budget=8):
     usable=valid_records(state)
     known={s:{model_group(r['group']) for r in usable if r['split']==s} for s in ('train','validation','test')}
     val_counts=Counter(r['group'] for r in usable if r['split']=='validation')
-    val_pairs={model_group(g) for g,n in val_counts.items() if n>=3}
-    complete=[g for g,n in val_counts.items() if n<3 and model_group(g) not in val_pairs]
-    hr_val={model_group(r['group']) for r in usable if r['split']=='validation' and r.get('weak_mask_quality',{}).get('target_resolution',0)>=2048 and val_counts[r['group']]>=3}
+    val_rows=[r for r in usable if r['split']=='validation']
+    coherent=coherent_groups(val_rows)
+    val_pairs={model_group(g) for g in coherent}
+    complete=[g for g in val_counts if model_group(g) not in val_pairs]
+    hr_val={model_group(g) for g in coherent_groups(val_rows,2048)}
+    authors=defaultdict(set)
+    for r in usable:
+        if author_key(r):authors[r['group']].add(author_key(r))
     if len(val_pairs)>=2 and len(hr_val)<2 and state['round']%2==0:
         complete=[g for g,n in val_counts.items() if model_group(g) not in hr_val]
         priority='validation'
     else:
         priority='validation' if len(val_pairs)<2 else ('train' if len(known['train'])<2 else None)
     # Keep common models represented in the independent validation set.
-    common_val={model_group(g) for g,n in val_counts.items() if n>=3 and is_common(g)}
+    common_val={model_group(g) for g in coherent if is_common(g)}
     if priority is None and len(common_val)<2 and state['round']%2==0:
         priority='validation'
-        complete=[g for g,n in val_counts.items() if n<3 and is_common(g)]
+        complete=[g for g in val_counts if g not in coherent and is_common(g)]
     if priority:print(f'Collecte prioritaire : {priority} ({len(known[priority])}/2 groupes distincts)',flush=True)
-    candidates=random_candidates(DB,attempted,731+int(state['round']),per_group=3,priority=priority,known_groups=val_pairs if priority=='validation' else known.get(priority,()),complete_groups=complete if priority=='validation' else ())
+    candidates=random_candidates(DB,attempted,731+int(state['round']),per_group=3,priority=priority,known_groups=val_pairs if priority=='validation' else known.get(priority,()),complete_groups=complete if priority=='validation' else (),preferred_authors=authors)
     if not candidates:return 'EXHAUSTED',valid_records(state)
     print(f'Modeles courants prioritaires : {sum(is_common(r["group_id"]) for r in candidates)}/{len(candidates)} candidates.',flush=True)
     if carapi_available(state):candidates=prioritize_carapi(candidates,attempted)
