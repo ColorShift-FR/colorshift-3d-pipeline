@@ -134,7 +134,7 @@ def resolve_carapi(row,db=DB):
 
 def blocked_ids():
     from cs_web_photos import records,decisions,valid_decision
-    blocked=old_ids()
+    blocked=set(old_ids())
     exclusions=AUTO/'excluded-references.txt'
     if exclusions.is_file():blocked.update(x.strip() for x in exclusions.read_text(encoding='utf-8-sig').splitlines() if x.strip() and not x.startswith('#'))
     # Mobile writes separate atomic decisions; never overwrite collection.json.
