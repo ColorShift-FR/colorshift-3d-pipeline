@@ -239,8 +239,8 @@ async function refs(){
     const pilot=mode==='pilot';
     $('accept-all').hidden=pilot;$('prev-page').hidden=pilot;$('next-page').hidden=pilot;
     if(pilot){
-        const r=await request('/api/reference-pilot');pilotPending=['NOT_STARTED','LOADING','ANALYSING'].includes(r.phase);
-        const phase={NOT_STARTED:'À lancer avec le moteur',LOADING:'Chargement du professeur visuel',ANALYSING:'Analyse en cours',READY:'Test terminé · aucune décision appliquée',PAUSED:'Interrompu · reprise au prochain démarrage',NO_REFERENCES:'Aucune référence admissible',ERROR:'Test indisponible'};
+        const r=await request('/api/reference-pilot');pilotPending=['NOT_STARTED','SCANNING','LOADING','ANALYSING'].includes(r.phase);
+        const phase={NOT_STARTED:'À lancer avec le moteur',SCANNING:'Lecture du corpus',LOADING:'Chargement du professeur visuel',ANALYSING:'Analyse en cours',READY:'Test terminé · aucune décision appliquée',PAUSED:'Interrompu · reprise au prochain démarrage',NO_REFERENCES:'Aucune référence admissible',ERROR:'Test indisponible'};
         $('ref-count').textContent=(phase[r.phase]||r.phase)+' · '+r.items.length+' / '+(r.total||15)+' photos'+(r.error?' · '+r.error:'');
         $('ref-list').replaceChildren(node('p','Test de 15 références maximum. Les décisions et angles proposés sont des estimations. Rien ne sera appliqué à l’apprentissage sans accord.','muted'),...r.items.map((item,i)=>pilotCard(item,r.angle_options,i)));
         return
@@ -290,6 +290,9 @@ $('pause-training').onclick=()=>safe(async()=>{await request('/api/control',{act
 $('resume-training').onclick=()=>safe(async()=>{await request('/api/control',{action:'resume'});await status();notice('Reprise autorisée')});
 $('refresh-status').onclick=()=>safe(status);$('refresh-refs').onclick=()=>safe(refs);
 $('accept-all').onclick=()=>safe(()=>acceptPending());
+function openPilot(){mode='pilot';offset=0;$('filter').value='pilot';document.querySelector('[data-tab="references"]').click()}
+if($('open-pilot'))$('open-pilot').onclick=openPilot;
+if($('gallery-pilot'))$('gallery-pilot').onclick=openPilot;
 $('filter').onchange=()=>{mode=$('filter').value;offset=0;safe(refs)};
 $('prev-page').onclick=()=>{offset=Math.max(0,offset-10);safe(refs)};
 $('next-page').onclick=()=>{offset+=10;safe(refs)};
