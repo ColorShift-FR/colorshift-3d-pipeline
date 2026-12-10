@@ -55,7 +55,14 @@ class PhotoV5(nn.Module):
         return low+high
     def reconstruct_observed(self,images):
         features=self.encode_maps(images)
-        raw=self.observed_head(features);alpha=raw[:,3:4].sigmoid()
+        # Real photos without pose labels also teach the shared pixel decoder.
+        # A separate observed task supplies spatial evidence, not camera targets.
+        raw_observed=self.observed_head(features)
+        n=features.shape[0]
+        neutral=features.new_zeros((n,128))
+        seed=features.new_zeros((n,32,8,8))
+        shared=self.decode_pixels(features,seed,neutral,256)
+        raw=.5*(raw_observed+shared);alpha=raw[:,3:4].sigmoid()
         return torch.cat([raw[:,:3].sigmoid()*alpha,alpha],1)*2-1
     def classify_angle(self,images):
         if images.ndim!=4 or images.shape[1]!=3:raise ValueError('RGB images required')
@@ -107,6 +114,14 @@ class PhotoV5(nn.Module):
         # supply appearance, with stronger transfer only for nearby cameras.
         x=.30*x+.70*self.geometry_mix(projected)
         x=x+self.capacity_decoder(x)
+        raw=self.decode_pixels(x,seed,c,resolution)
+        # A soft logit prior cannot permanently forbid a pixel where the
+        # coarse volume missed a surface. Silhouette losses can repair it.
+        geom=F.interpolate(coverage.flatten(0,1),size=raw.shape[-2:],mode='bilinear',align_corners=False)
+        prior=torch.logit(geom.clamp(.05,.95))
+        a=(raw[:,3:4]+.6*prior).sigmoid()
+        return (torch.cat([raw[:,:3].sigmoid()*a,a],1)*2-1).reshape(b,n,4,resolution,resolution)
+    def decode_pixels(self,x,seed,c,resolution):
         low=F.avg_pool2d(x,2)
         detail=x-F.interpolate(low,size=(32,32),mode='bilinear',align_corners=False)
         x=self.mid(torch.cat([self.spatial(low),F.interpolate(seed,size=(16,16),mode='bilinear',align_corners=False)],1),c)
@@ -119,11 +134,7 @@ class PhotoV5(nn.Module):
             x=F.interpolate(x,scale_factor=2,mode='bilinear',align_corners=False)
             raw=F.interpolate(raw,scale_factor=2,mode='bilinear',align_corners=False)
             raw=raw+self.refine(torch.cat([x,raw],1))
-        # Projected occupancy anchors silhouettes without preventing fine detail.
-        a=raw[:,3:4].sigmoid()
-        geom=F.interpolate(coverage.flatten(0,1),size=a.shape[-2:],mode='bilinear',align_corners=False)
-        a=a*(.20+.80*geom)
-        return (torch.cat([raw[:,:3].sigmoid()*a,a],1)*2-1).reshape(b,n,4,resolution,resolution)
+        return raw
     def prepare_views(self,refs,refposes):
         return self.encode(refs,refposes),self.encode(refs.flip(-1),reflect_pose(refposes))
     def decode_prepared(self,states,poses,resolution=256):
