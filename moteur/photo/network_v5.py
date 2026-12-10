@@ -21,6 +21,8 @@ class PhotoV5(nn.Module):
         self.encoder=nn.Sequential(nn.Conv2d(3,24,5,2,2),nn.GroupNorm(8,24),nn.SiLU(),
             nn.Conv2d(24,48,3,2,1),nn.GroupNorm(8,48),nn.SiLU(),
             nn.Conv2d(48,64,3,2,1),nn.GroupNorm(8,64),nn.SiLU())
+        # Spatial pooling retains front/rear and left/right evidence.
+        self.angle_head=nn.Sequential(nn.AdaptiveAvgPool2d((4,4)),nn.Flatten(),nn.Linear(64*16,128),nn.SiLU(),nn.Linear(128,20))
         self.keys=nn.Linear(64+6,64)
         self.query=nn.Sequential(nn.Linear(4,64),nn.SiLU(),nn.Linear(64,64))
         self.cond=nn.Sequential(nn.Linear(64+4,128),nn.SiLU(),nn.Linear(128,128))
@@ -30,6 +32,14 @@ class PhotoV5(nn.Module):
         self.up=nn.ModuleList([ConditionalBlock(64,48),ConditionalBlock(48,24),ConditionalBlock(24,16)])
         self.out=nn.Conv2d(16,4,3,padding=1)
         self.refine=nn.Sequential(nn.Conv2d(20,24,3,padding=1),nn.SiLU(),nn.Conv2d(24,4,3,padding=1))
+    def classify_angle(self,images):
+        if images.ndim!=4 or images.shape[1]!=3:raise ValueError('RGB images required')
+        return self.angle_head(self.encoder(F.interpolate(images,size=(256,256),mode='bilinear',align_corners=False)))
+    def load_compatible(self,weights):
+        missing,unexpected=self.load_state_dict(weights,strict=False)
+        head_keys={k for k in self.state_dict() if k.startswith('angle_head.')}
+        if unexpected or (missing and set(missing)!=head_keys):raise ValueError('Incompatible Photo V6 checkpoint')
+        return bool(missing)
     def encode(self,refs,refposes):
         if refs.ndim!=5 or not 1<=refs.shape[1]<=MAX_REFS or refs.shape[2]!=3:raise ValueError('1 to 5 RGB references required')
         b,n=refs.shape[:2]
