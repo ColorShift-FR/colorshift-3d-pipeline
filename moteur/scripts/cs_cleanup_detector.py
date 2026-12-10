@@ -60,11 +60,11 @@ def person_near_vehicle(box,persons):
     return any(min(u+dx,b[2])>max(x-dx,b[0]) and min(v+dy,b[3])>max(y-dy,b[1]) for b in persons)
 
 class VehicleDetector:
-    def __init__(self):
+    def __init__(self,device=None):
         import torch
         from torchvision.models.detection import fasterrcnn_mobilenet_v3_large_fpn,FasterRCNN_MobileNet_V3_Large_FPN_Weights
         self.torch=torch
-        self.device='cuda' if torch.cuda.is_available() else 'cpu'
+        self.device=device or ('cuda' if torch.cuda.is_available() else 'cpu')
         weights=FasterRCNN_MobileNet_V3_Large_FPN_Weights.COCO_V1
         self.categories=weights.meta['categories']
         self.transform=weights.transforms()
