@@ -138,7 +138,8 @@ function renderMetrics(s){
     row(geometry,'Recouvrement volumétrique fictif',mesh.validation_iou,'percent','Mesuré sur des formes procédurales réservées à la validation, pas sur les voitures réelles.');
     const teacher=group('6. Professeurs V13','Les modèles externes enseignent des caractéristiques visuelles et une profondeur relative ; ils ne génèrent pas les photos client.');
     const t=s.teachers||{};
-    teacher.append(node('p',({LOADING:'Chargement des poids publics',ANALYSING:'Analyse des références sur CPU',READY:'Cache à jour',PAUSED:'En pause',DISK_LOW:'Espace disque insuffisant',UNAVAILABLE:'Indisponibles : entraînement local maintenu',STOPPED:'Arrêtés'})[t.phase]||'État non disponible','muted'));
+    teacher.append(node('p',({IMPORTING:'Initialisation des bibliothèques',LOADING_DINO:'Chargement DINOv2',LOADING_DEPTH:'Chargement Depth Anything',SCANNING:'Vérification du corpus',LOADING:'Chargement des poids publics',ANALYSING:'Analyse des références sur CPU',READY:'Cache à jour',PAUSED:'En pause',DISK_LOW:'Espace disque insuffisant',UNAVAILABLE:'Indisponibles : entraînement local maintenu',STOPPED:'Arrêtés'})[t.phase]||'État non disponible','muted'));
+    if(t.error)teacher.append(node('p','Erreur professeur : '+t.error+' · nouvelle tentative différée','muted'));
     row(teacher,'Photos analysées par les professeurs',t.cached,'count','Caches DINOv2 et Depth Anything V2 Small, réservés à l’entraînement.');
     row(teacher,'Exercices Photo avec professeurs',m.teacher_updates,'count','Nombre cumulé d’exercices dont les gradients utilisent les connaissances en cache.');
     row(teacher,'Variantes fictives enrichies disponibles',m.rich_designs,'count','Variantes déjà générées, non pas objectif de 2 000.');
