@@ -137,6 +137,15 @@ def blocked_ids():
     blocked=old_ids()
     exclusions=AUTO/'excluded-references.txt'
     if exclusions.is_file():blocked.update(x.strip() for x in exclusions.read_text(encoding='utf-8-sig').splitlines() if x.strip() and not x.startswith('#'))
+    # Mobile writes separate atomic decisions; never overwrite collection.json.
+    # Explicit rejection blocks the Commons ID until the user reverses it.
+    for review in (ROOT/'local'/'mobile'/'reviews').glob('commons-*.json'):
+        ident=review.stem
+        if not re.fullmatch(r'commons-[1-9][0-9]{0,20}',ident):continue
+        try:
+            d=json.loads(review.read_text(encoding='utf-8'))
+            if d.get('id')==ident and d.get('decision')=='rejected':blocked.add(ident)
+        except (OSError,ValueError,AttributeError):continue
     roots=[default_library()]
     if CONFIG.is_file():
         cfg=json.loads(CONFIG.read_text(encoding='utf-8'))
