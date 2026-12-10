@@ -132,7 +132,7 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(self.req('/api/angle-label',{'id':'commons-123','angle':3})[0],401)
         cookie=self.login()
         self.assertEqual(self.req('/api/angle-label',{'id':'commons-123','angle':True},cookie=cookie)[0],400)
-        self.assertEqual(self.req('/api/angle-label',{'id':'commons-123','angle':20},cookie=cookie)[0],400)
+        self.assertEqual(self.req('/api/angle-label',{'id':'commons-123','angle':21},cookie=cookie)[0],400)
         self.assertEqual(self.req('/api/angle-label',{'id':'commons-123','angle':0},cookie=cookie)[0],200)
         row=self.store.records()['commons-123']
         self.assertEqual(read_label(self.store.angle_labels,row),0)
@@ -140,3 +140,12 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(self.store.reference_groups(mode='angles')['total'],0)
         self.assertEqual(self.req('/api/angle-label',{'id':'commons-123','angle':None},cookie=cookie)[0],200)
         self.assertEqual(self.store.reference_groups(mode='angles')['total'],1)
+    def test_nine_gallery_and_feedback_bounds(self):
+        cookie=self.login()
+        (self.store.preview/'index.html').write_text(self.html.split('<figure>')[0]+'<figure>'+'<figure>'.join(self.html.split('<figure>')[1:10]),encoding='utf-8')
+        code,_,data=self.req('/api/gallery',cookie=cookie)
+        self.assertEqual(code,200)
+        gallery=json.loads(data)
+        self.assertEqual(len(gallery['views']),9)
+        self.assertEqual(self.req('/api/feedback',dict(view=10,reason='same_angle',preview_id=gallery['preview_id']),cookie=cookie)[0],400)
+        self.assertEqual(self.req('/api/feedback',dict(view=9,reason='same_angle',preview_id=gallery['preview_id']),cookie=cookie)[0],200)
