@@ -141,13 +141,13 @@ class PhotoV5(nn.Module):
             if i==0:x=x+.25*detail
             x=block(x,c)
         raw=self.out(x)
-        if self.native_head is not None and resolution==512:
-            # Native learned sub-pixel features preserve spatial detail.
-            return self.native_head(x)+F.interpolate(raw,size=(512,512),mode='bilinear',align_corners=False)
-        if resolution==256:
+        native=self.native_head(x) if resolution==512 and self.native_head is not None else None
+        if resolution>=256:
             x=F.interpolate(x,scale_factor=2,mode='bilinear',align_corners=False)
             raw=F.interpolate(raw,scale_factor=2,mode='bilinear',align_corners=False)
             raw=raw+self.refine(torch.cat([x,raw],1))
+        if native is not None:
+            raw=F.interpolate(raw,size=(512,512),mode='bilinear',align_corners=False)+native
         return raw
     def prepare_views(self,refs,refposes):
         return self.encode(refs,refposes),self.encode(refs.flip(-1),reflect_pose(refposes))
