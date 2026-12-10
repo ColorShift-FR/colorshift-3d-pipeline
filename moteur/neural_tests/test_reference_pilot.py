@@ -44,3 +44,22 @@ class ReferencePilotTests(unittest.TestCase):
             self.assertEqual(read_pilot(p),{})
             p.write_text(json.dumps({'schema':1,'model':MODEL,'revision':REVISION,'items':[]}))
             self.assertEqual(read_pilot(p)['items'],[])
+    def test_selected_photos_visible_before_teacher_load(self):
+        from unittest.mock import patch
+        from PIL import Image
+        from cs_reference_pilot import write_report
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);im=root/'car.png'
+            Image.new('RGBA',(64,64),(100,120,130,255)).save(im)
+            row=dict(id='commons-123',sha256='a'*64,weak_mask_sha256='b'*64,group='bmw/test',title='Example',path=str(im),target=str(im))
+            state=dict(phase='DOWNLOADING',selection=[dict(id=row['id'],sha256=row['sha256'],mask_sha256=row['weak_mask_sha256'])],items=[],files_done=6,current_file='model.safetensors')
+            with patch('cs_reference_pilot.ROOT',root):
+                write_report(state,{row['id']:row})
+            report=(root/'local'/'apprentissage'/'reference-pilot.html').read_text(encoding='utf-8')
+            self.assertIn('bmw/test',report)
+            self.assertIn('0 / 1 photos',report)
+            self.assertIn('6 / 7',report)
+            self.assertIn('model.safetensors',report)
+            self.assertIn('Analyse en attente',report)
+            self.assertIn('data:image/jpeg;base64,',report)
+            self.assertEqual(state['items'],[])
