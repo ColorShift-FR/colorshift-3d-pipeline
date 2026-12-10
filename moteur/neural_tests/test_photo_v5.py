@@ -156,7 +156,8 @@ class PhotoV5Tests(unittest.TestCase):
         from photo.losses_v5 import labelled_angle_loss,labelled_angle_accuracy
         from cs_angle_labels import VIEWS
         from cs_v4_models import VIEWS20
-        self.assertEqual(VIEWS,tuple(VIEWS20))
+        self.assertEqual(VIEWS[:20],tuple(VIEWS20))
+        self.assertEqual(VIEWS[20],(0,90))
         torch.set_num_threads(2)
         original=PhotoV5()
         legacy={k:v for k,v in original.state_dict().items() if not k.startswith('angle_head.')}
@@ -165,7 +166,7 @@ class PhotoV5Tests(unittest.TestCase):
         self.assertTrue(torch.equal(model.camera_seed.weight,original.camera_seed.weight))
         self.assertTrue(torch.equal(model.hr_steps,original.hr_steps))
         logits=model.classify_angle(torch.rand(2,3,128,128))
-        self.assertEqual(tuple(logits.shape),(2,20))
+        self.assertEqual(tuple(logits.shape),(2,21))
         torch.nn.functional.cross_entropy(logits,torch.tensor([0,3])).backward()
         self.assertGreater(float(model.angle_head[-1].weight.grad.abs().sum()),0)
         t=torch.full((1,4,64,64),-1.);t[:,:,8:48,8:24]=1.
@@ -182,3 +183,29 @@ class PhotoV5Tests(unittest.TestCase):
         self.assertTrue(torch.equal(poses[0,0],pose_features((0,0),True)))
         self.assertTrue(torch.equal(poses[0,1],pose_features((180,0),True)))
         self.assertIsNone(angle({'angle_index':True}))
+    def test_nine_cameras_and_reflected_side(self):
+        from photo.views9 import VIEWS9,cameras9,MIRROR9,reflect_pose,mirrored_label
+        from photo.network_v5 import all_views9
+        from photo.losses_v5 import view_quality9
+        from model3d.network import MeshV3
+        torch.set_num_threads(2);torch.manual_seed(7)
+        model=PhotoV5().eval()
+        r=torch.rand(1,2,3,128,128)
+        p=torch.stack([pose_features((0,0)),pose_features((90,0))])[None]
+        cams=cameras9('cpu')
+        self.assertEqual(VIEWS9[-1],(0,90))
+        self.assertEqual(len(VIEWS9),9)
+        self.assertTrue(torch.allclose(reflect_pose(cams),cams[list(MIRROR9)],atol=1e-6))
+        self.assertEqual(mirrored_label(20),20)
+        with torch.no_grad():
+            a=model(r,cams[6:7][None],p,resolution=128)
+            b=model(r.flip(-1),cams[2:3][None],reflect_pose(p),resolution=128).flip(-1)
+            self.assertTrue(torch.allclose(a,b,atol=1e-5))
+            v=all_views9(model,r,p,resolution=128)
+            self.assertEqual(tuple(v.shape),(1,9,4,128,128))
+            self.assertEqual(tuple(MeshV3(view_count=9)(v).shape),(1,32,32,32))
+        self.assertFalse(view_quality9(v[0,0:1].expand(9,-1,-1,-1))['passed'])
+    def test_legacy_checkpoint_adds_only_top_parameters(self):
+        m=PhotoV5()
+        legacy={k:v for k,v in m.state_dict().items() if not k.startswith('top_')}
+        self.assertTrue(PhotoV5().load_compatible(legacy))
