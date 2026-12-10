@@ -22,6 +22,7 @@ from cs_optim_state import pack_optim,restore_optim
 from cs_mesh_pretrain import practice as practice_mesh
 from cs_mesh_curriculum import cached_designs,photo_exercise
 from cs_teacher_cache import TeacherWorker,distill
+from cs_reference_pilot import PilotWorker
 from cs_quality_restart import restart_once,MARKER
 from cs_reference_download import save
 from cs_training_dashboard import update as dashboard_update
@@ -362,7 +363,7 @@ def main():
     else:print(f'Optimiseur Photo initialise (poids du cycle {cycle} conserves).',flush=True)
     print(f'Photo V14 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; decodeur natif 512 / raffinement 1024 / 2048.',flush=True)
     validation_cache=None
-    with Collector(a.budget) as collector, TeacherWorker():
+    with Collector(a.budget) as collector, TeacherWorker(), PilotWorker():
         while not a.cycles or run<a.cycles:
             if not wait_for_mobile_resume():
                 print('ColorShift Mobile : arrêt demandé, poids sauvegardés conservés.',flush=True)
