@@ -7,7 +7,7 @@ from cs_v4_auto import collect,PRIOR_ROOT,build_prior,MIN_FREE,model_group
 from cs_random_references import read_state,valid_records
 from cs_dataset import load_manifest,safe_path,digest
 from cs_v4_models import pose_features,VIEWS20 as LEGACY_VIEWS
-from photo.views9 import cameras9 as cameras,VIEWS9 as VIEWS20,nearest9
+from photo.views9 import cameras9 as cameras,VIEWS9 as VIEWS20,nearest9,reflect_pose,mirrored_label
 from cs_v4_train import clone,Vehicles,score
 from cs_models import VIEWS
 from model3d.network import MeshV3
@@ -68,8 +68,12 @@ def calibrated(manifest,row,rng,device,unknown_refs=False):
     return refs,poses,cameras(device)[targets][None],target
 def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
     refs,poses,target,held=real_tensors(ex,device)
-    low_target=F.interpolate(target[None],size=(min(256,target.shape[-1]),)*2,mode='area')[0].to(device)
     label=ex[1].get('angle_index')
+    if not validation and rng is not None and rng.random()<.5:
+        # Reflect the entire exercise, never change the pose without its pixels.
+        refs=refs.flip(-1);poses=reflect_pose(poses);target=target.flip(-1)
+        if valid_index(label):label=mirrored_label(label)
+    low_target=F.interpolate(target[None],size=(min(256,target.shape[-1]),)*2,mode='area')[0].to(device)
     known=valid_index(label)
     if known:j=nearest9(LABEL_VIEWS[label])
     else:
@@ -199,7 +203,7 @@ def preview(model,mesh,ex,manifest,row,device,status):
             if not held:target=None;status+=' — auto-reconstruction visible (pas une validation)'
         else:
             refs,poses,cam,targets=calibrated(manifest,row,random.Random(42),device);target=targets[0];meta=[];name='Véhicule procédural fictif'
-        status+=' — apprentissage 512/1024/2048 : '+str(model.hr_steps.tolist())+' exercices ; grille native 256 px'
+        status+=' — apprentissage 512/1024/2048 : '+str(model.hr_steps.tolist())+' exercices ; 9 perspectives ; grille native 256 px'
         hr_example=None
         if int(model.hr_steps[2])>0:
             with torch.no_grad():
