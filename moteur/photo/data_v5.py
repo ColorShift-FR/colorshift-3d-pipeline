@@ -7,6 +7,7 @@ from PIL import Image,ImageOps
 import torch
 from cs_v4_models import pose_features
 from cs_common_vehicles import is_common
+from cs_reference_identity import coherent_references
 def rgba(path,size=None):
     with Image.open(path) as im:
         im=im.convert('RGBA')
@@ -43,12 +44,14 @@ def exercises(rows,split,seed,limit=24,allow_self=False):
     for group in preferred_order(groups,lambda g:g):
         pool=by[group].copy();rng.shuffle(pool)
         pool.sort(key=lambda r:r.get('weak_mask_quality',{}).get('target_resolution',256),reverse=True)
-        for target in pool[:2]:
-            # Same catalogue generation is weak identity, not same physical car.
-            refs=[r for r in pool if r['sha256']!=target['sha256'] and r['path']!=target['path']][:5]
-            if len(refs)>=2:out.append((refs,target,True))
-            elif allow_self:out.append(([target],target,False))
+        used=0
+        for target in pool:
+            # A generation may contain distinct paint, body and conversion variants.
+            refs=coherent_references(target,pool,5)
+            if len(refs)>=2:out.append((refs,target,True));used+=1
+            elif allow_self:out.append(([target],target,False));used+=1
             if len(out)>=limit:return out
+            if used>=2:break
     return out
 def real_tensors(exercise,device):
     refs,target,held=exercise
