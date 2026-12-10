@@ -136,6 +136,7 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False,prepared
     if native and not validation:
         loss=loss+(1.0*detail_fidelity(p,t) if held else 1.5*detail_fidelity(raw,low_target[None]))
     metrics=target_quality(raw,low_target[None])
+    if validation and manual:metrics['novel_detail_error']=observed_detail_score(p,t)
     if manual:
         negatives=[k for k,(az,el) in enumerate(VIEWS20) if k!=j and (min((az-VIEWS20[j][0])%360,(VIEWS20[j][0]-az)%360)>=90 or abs(el-VIEWS20[j][1])>=45)]
         if negatives:
@@ -182,7 +183,7 @@ def calibrated_gallery(manifest,row,device):
 
 @torch.no_grad()
 def evaluate(model,manifest,rows,held,device,perceptual=None):
-    model.eval();rng=random.Random(519);cal=[];q=[];real=[];photo=[];pose_scores=[];gallery_iou=[];top_iou=[];gallery_order=[]
+    model.eval();rng=random.Random(519);cal=[];q=[];real=[];photo=[];pose_scores=[];gallery_iou=[];top_iou=[];gallery_order=[];observed_scores=[]
     for row in rows:
         refs,poses,cam,target=calibrated(manifest,row,rng,device)
         pred=model(refs,cam,poses)[0]
@@ -206,12 +207,21 @@ def evaluate(model,manifest,rows,held,device,perceptual=None):
     for ex in held:
         loss,refs,poses,target,m=real_loss(model,ex,device,perceptual,rng,validation=True)
         real.append(float(loss));m['group']=model_group(ex[1]['group']);photo.append(m)
+        # The observed-photo task is independently measured on held-out photos.
+        # This is NOT a measure of a novel viewpoint.
+        if target.shape[-1]>=512 and getattr(model,'native_head',None) is not None:
+            actual=F.interpolate(target[None],size=(512,512),mode='area').to(device)
+            observed=model.reconstruct_observed(reference(actual[0])[None],resolution=512)
+            observed_scores.append(observed_detail_score(observed,actual))
         q.append(view_quality(all_views(model,refs,poses,chunk=1,resolution=512 if model.native_head is not None else 256)[0]))
     def mean(rows,key,default=None):
         return sum(x[key] for x in rows)/len(rows) if rows and all(key in x for x in rows) else default
     hr=[m for m in photo if 'hr_loss' in m]
     labelled=[m for m in photo if 'real_angle_pass' in m]
+    detail_scores=[m for m in photo if 'novel_detail_error' in m]
     return dict(metrics_version=METRICS_VERSION,calibrated_loss=sum(cal)/len(cal),
+                observed_detail_error=sum(observed_scores)/len(observed_scores) if observed_scores else None,observed_detail_count=len(observed_scores),
+                novel_detail_error=mean(detail_scores,'novel_detail_error'),
                 gallery_iou=sum(gallery_iou)/len(gallery_iou),top_iou=sum(top_iou)/len(top_iou),gallery_order=sum(gallery_order)/max(1,len(gallery_order)),
                 pose_accuracy=sum(pose_scores)/max(1,len(pose_scores)),pose_count=len(pose_scores),
                 real_angle_count=len(labelled),real_angle_groups=len({m['group'] for m in labelled}),real_angle_accuracy=mean(labelled,'real_angle_pass'),
@@ -223,7 +233,9 @@ def evaluate(model,manifest,rows,held,device,perceptual=None):
                 rgb_error=mean(photo,'rgb_error'),texture_ratio=mean(photo,'texture_ratio'),
                 lpips=mean(photo,'lpips'),dino=mean(photo,'dino'))
 def objective(m):
-    return (2*m['calibrated_loss']+2*m['heldout_loss'] if m['heldout_loss'] is not None else 2*m['calibrated_loss'])+2*(1-m['passed_fraction'])+2*(1-(m.get('intact_gallery_fraction') or 0.))+2*(1-m['pose_accuracy'])+3*(1-m.get('gallery_order',0))+2*(1-m.get('top_iou',0))+2*(1-m.get('gallery_iou',0))+(m['hr_loss'] or 0.)+.5*(m['hr_2k_steps']==0)+(2*(1-m['real_angle_accuracy']) if m.get('real_angle_accuracy') is not None else 0.)
+    observed=m.get('observed_detail_error');novel=m.get('novel_detail_error');texture=m.get('texture_ratio')
+    detail_penalty=(3*observed if observed is not None else 0.)+(4*novel if novel is not None else 0.)+(3*abs(math.log(max(.01,texture))) if texture is not None else 0.)
+    return detail_penalty+(2*m['calibrated_loss']+2*m['heldout_loss'] if m['heldout_loss'] is not None else 2*m['calibrated_loss'])+2*(1-m['passed_fraction'])+2*(1-(m.get('intact_gallery_fraction') or 0.))+2*(1-m['pose_accuracy'])+3*(1-m.get('gallery_order',0))+2*(1-m.get('top_iou',0))+2*(1-m.get('gallery_iou',0))+(m['hr_loss'] or 0.)+.5*(m['hr_2k_steps']==0)+(2*(1-m['real_angle_accuracy']) if m.get('real_angle_accuracy') is not None else 0.)
 def ready(m):
     # Provisional proxy thresholds: not a claim of photorealism or identity.
     return (m.get('metrics_version')==METRICS_VERSION and m['heldout_groups']>=2
@@ -238,6 +250,8 @@ def ready(m):
             and m.get('iou') is not None and m['iou']>=.70
             and m.get('rgb_error') is not None and m['rgb_error']<=.18
             and m.get('texture_ratio') is not None and .5<=m['texture_ratio']<=2.
+            and m.get('observed_detail_count',0)>=2 and m.get('observed_detail_error') is not None and m['observed_detail_error']<=.45
+            and m.get('novel_detail_error') is not None and m['novel_detail_error']<=.60
             and m.get('lpips') is not None and m['lpips']<=.25
             and m.get('dino') is not None and m['dino']>=.75)
 def checkpoint(path,model,ds,cycle,metrics,optim=None):
@@ -268,7 +282,7 @@ def preview(model,mesh,ex,manifest,row,device,status):
             if not held:target=None;status+=' — auto-reconstruction visible (pas une validation)'
         else:
             refs,poses,cam,targets=calibrated(manifest,row,random.Random(42),device);target=targets[0];meta=[];name='Véhicule procédural fictif'
-        status+=' — apprentissage 512/1024/2048 : '+str(model.hr_steps.tolist())+' exercices ; 9 perspectives ; volume 32³ ; références 512 px ; raffinement 2K conjoint'
+        status+=' — apprentissage 512/1024/2048 : '+str(model.hr_steps.tolist())+' exercices ; 9 perspectives ; volume 32³ ; décodeur natif 512 px ; raffinement 2K conjoint'
         hr_example=None
         if int(model.hr_steps[2])>0:
             with torch.no_grad():
@@ -552,13 +566,13 @@ def main():
             request=read_choice(choice_path)
             previous_choice=read_choice(result_path)
             ex,choice=choose_preview(rows,val,tr,request,previous_choice,cycle)
-            caption='Cycle '+str(cycle)+' — '+('Candidat retenu' if accepted else 'Candidat non retenu')+' — '+('Validation globale Photo franchie' if ready(metrics) else 'Validation globale Photo NON FRANCHIE')+' — '+('3D en adaptation' if mesh is not None else '3D suspendue')+' — Aperçu de diagnostic, hors score global'
+            caption='V14 · Cycle '+str(cycle)+' — '+('Candidat retenu' if accepted else 'Candidat non retenu')+' — '+('Validation globale Photo franchie' if ready(metrics) else 'Validation globale Photo NON FRANCHIE')+' — '+('3D en adaptation' if mesh is not None else '3D calibrée indépendante')+' — Aperçu de diagnostic, hors score global'
             if preview(model,mesh,ex,manifest,prior['validation'][0],device,caption):
                 result_path.parent.mkdir(parents=True,exist_ok=True)
                 save(result_path,{**choice,'cycle':cycle})
 
             dashboard(force=True,phase='CYCLE_DONE',stage='photo',decision='ACCEPTED' if accepted else 'REJECTED',validation_loss=objective(metrics),photo_heldout=metrics['heldout_loss'],photo_diversity=metrics['diversity'],photo_detail=metrics['detail'],photo_heldout_groups=metrics['heldout_groups'],photo_hr_2k_steps=metrics['hr_2k_steps'],photo_hr_val_count=metrics['hr_val_count'],photo_pose_accuracy=metrics['pose_accuracy'],photo_real_angle_count=metrics['real_angle_count'],photo_real_angle_accuracy=metrics['real_angle_accuracy'],photo_hr_loss=metrics['hr_loss'],photo_hr_baseline=metrics['hr_baseline'],photo_gate='PASSED' if ready(retained_metrics) else 'BLOCKED')
-            print('Validation Photo V6 2K : '+str(metrics)+' | 3D '+('autorisee' if ready(retained_metrics) else 'bloquee'),flush=True)
+            print('Validation Photo V14 2K : '+str(metrics)+' | 3D '+('autorisee' if ready(retained_metrics) else 'bloquee'),flush=True)
             del mesh
             if a.cycles and run>=a.cycles:break
             # No mandatory idle time; optional --pause remains available.
