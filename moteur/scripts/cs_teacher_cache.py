@@ -57,7 +57,9 @@ class TeacherWorker(AuxWorker):
     def failed(self,code):
         from cs_reference_download import save
         d=read_status()
-        d.update(phase='UNAVAILABLE',error=d.get('error') or 'EXIT_'+str(code),updated=time.time(),run_id=os.environ.get('CS_WORKER_RUN_ID',''))
+        token=os.environ.get('CS_WORKER_RUN_ID','')
+        error=d.get('error') if d.get('run_id')==token else None
+        d.update(phase='UNAVAILABLE',error=error or 'EXIT_'+str(code),updated=time.time(),run_id=token)
         try:save(CACHE/'status.json',d)
         except OSError:pass
     def prioritize(self,exercises):
@@ -126,7 +128,7 @@ def run():
             pending=[r for r in rows.values() if not target_path(r).is_file() and r['id'] not in failed]
             count=sum(target_path(r).is_file() for r in rows.values())
             pending.sort(key=lambda r:rank.get(r['id'],len(rank)))
-            status('ANALYSING' if pending else 'READY',count)
+            status('ANALYSING' if pending else 'SCANNING',count)
             if not pending:stop.wait(5);continue
             for row in pending[:16]:
                 if stop.is_set() or paused():break
