@@ -7,20 +7,20 @@ FILE=ROOT/'local'/'training-dashboard.json'
 INTERVAL=60
 ENUMS={
     'status':{'RUNNING','STOPPED','FAILED','PLATEAU','CYCLES_COMPLETE','COMPLETE','WAITING','DISK_LOW'},
-    'phase':{'STARTUP','CORPUS','INITIAL_TRAINING','TRAINING','VALIDATION','TEST','OBSERVATION','CYCLE_DONE','FINISHED'},
+    'phase':{'STARTUP','CORPUS','INITIAL_TRAINING','TRAINING','VALIDATION','TEST','OBSERVATION','CYCLE_DONE','BETWEEN_CYCLES','FINISHED'},
     'stage':{'photo','mesh','both'},
     'focus':{'photo','both'},
     'photo_architecture':{'FLOW_64','REFERENCE_128','MULTI_REFERENCE_128','SPATIAL_REFERENCE_256','POSE_PROGRESSIVE_2048'},
     'observation_decision':{'ACCEPTED','REJECTED'},
     'observation_mode':{'NEW_REFERENCES','REHEARSAL'},
     'dataset':{'COLORSHIFT_SYNTHETIC','COLORSHIFT_REVIEWED_REAL','REVIEWED_CUSTOM','COLORSHIFT_WEAK_REAL'},
-    'collection_status':{'COLLECTING','OFFLINE','COLLECTION_ERROR','RATE_LIMITED','CACHE_FULL','EXHAUSTED','DISK_LOW'},
+    'collection_status':{'COLLECTING','OFFLINE','COLLECTION_ERROR','RATE_LIMITED','CACHE_FULL','EXHAUSTED','DISK_LOW','TIME_BUDGET','LOCAL_REHEARSAL'},
     'photo_gate':{'PASSED','BLOCKED'},
     'decision':{'ACCEPTED','REJECTED','PENDING'},
     'variant':{'silhouette','robust_views','standard'},
     'observation':{'NO_LIBRARY','NOT_APPROVED','LIBRARY_UNAVAILABLE','WAITING_FOR_DATA','MORE_PHOTOS','ALL_SEEN','NO_NEW_PHOTOS','BLOCKED','RUNNING','REHEARSAL'},
 }
-COUNTS={'cycle','epoch','epochs','batch','batches','samples','references_seen','references_total','accepted','rejected','consecutive_rejections','elapsed_seconds','observation_pass','web_pending','web_approved','web_rejected','web_brands','weak_photos','weak_models','weak_validation','weak_test','weak_cycles','photo_heldout_groups','photo_hr_2k_steps','photo_hr_val_count'}
+COUNTS={'cycle','epoch','epochs','batch','batches','samples','references_seen','references_total','accepted','rejected','consecutive_rejections','elapsed_seconds','observation_pass','web_pending','web_approved','web_rejected','web_brands','weak_photos','weak_models','weak_validation','weak_test','weak_cycles','photo_heldout_groups','photo_hr_2k_steps','photo_hr_val_count','wait_seconds','collection_retry_seconds','collection_candidates_done','collection_candidates_total','collection_accepted'}
 SCORES={'photo','mesh_reference','mesh_generated'}
 LOSSES={'train_loss','validation_loss','observation_before','observation_after','observation_best','visual_before','visual_candidate','visual_best','flow_loss','weak_photo_loss','weak_mesh_loss','photo_heldout','photo_diversity','photo_detail','photo_pose_accuracy','photo_hr_loss','photo_hr_baseline'}
 def number(v,lo,hi):
@@ -46,7 +46,7 @@ def render(data,updated,rev):
     def val(k):return str(d.get(k,'—'))
     def score(k,s):return f"{d[k][s]:.2f}" if s in d.get(k,{}) else '—'
     labels={'RUNNING':'En cours','STOPPED':'Arrêté','FAILED':'Erreur','PLATEAU':'Plateau atteint','CYCLES_COMPLETE':'Cycles terminés','COMPLETE':'Terminé','WAITING':'En attente','DISK_LOW':'Arrêt de protection : espace disque insuffisant'}
-    phases={'STARTUP':'Démarrage','CORPUS':'Préparation du corpus','INITIAL_TRAINING':'Apprentissage initial','TRAINING':'Entraînement','VALIDATION':'Évaluation','TEST':'Test indépendant','OBSERVATION':'Observation de photos réelles','CYCLE_DONE':'Cycle terminé','FINISHED':'Fin de session'}
+    phases={'STARTUP':'Démarrage','CORPUS':'Préparation du corpus','INITIAL_TRAINING':'Apprentissage initial','TRAINING':'Entraînement','VALIDATION':'Évaluation','TEST':'Test indépendant','OBSERVATION':'Observation de photos réelles','CYCLE_DONE':'Cycle terminé','BETWEEN_CYCLES':'Pause entre cycles','FINISHED':'Fin de session'}
     stage={'photo':'Photo','mesh':'3D','both':'Photo + 3D'}.get(d.get('stage'),'—')
     lines=['## ColorShift — apprentissage des IA',f"**État : {labels.get(d.get('status'),'En attente')}**  ",f"Dernière mesure locale : **{updated} UTC**  ",f"Phase : {phases.get(d.get('phase'),'—')} · IA : {stage}",'', '### Progression', '| Indicateur | Valeur |','|---|---:|',f"| Cycle | {val('cycle')} |",f"| Priorité | { {'photo':'Photo','both':'Photo + 3D'}.get(d.get('focus'),'—') } |",f"| Variante testée | {val('variant')} |",f"| Époque | {val('epoch')} / {val('epochs')} |"]
     if d.get('batches',0)>0 and d.get('batch',0)<=d['batches']:
@@ -65,7 +65,7 @@ def render(data,updated,rev):
     return '\n'.join(lines)+'\n'
 def send(body):
     return subprocess.run(['gh','issue','edit',str(ISSUE),'--repo',REPO,'--body',body],capture_output=True,encoding='utf-8',errors='replace',timeout=12,env={**os.environ,'GH_PROMPT_DISABLED':'1'}).returncode==0
-def update(force=False,reset=False,enabled=None,**changes):
+def update(force=False,reset=False,enabled=None,sync=True,**changes):
     if enabled is None:enabled=os.environ.get('CS_TRAINING_SYNC')=='1'
     if not enabled:return
     try:
@@ -77,14 +77,16 @@ def update(force=False,reset=False,enabled=None,**changes):
         rev=previous.get('revision') or revision()
         updated=datetime.datetime.fromtimestamp(now,datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
         snapshot={'data':data,'started':started,'revision':rev,'updated':updated,'last_attempt':previous.get('last_attempt',0)}
-        if force or now-snapshot['last_attempt']>=INTERVAL:
-            snapshot['last_attempt']=now
+        publish=sync and (force or now-snapshot['last_attempt']>=INTERVAL)
+        if publish:snapshot['last_attempt']=now
+        # The local/mobile snapshot must be available before a slow GitHub call.
+        FILE.parent.mkdir(parents=True,exist_ok=True)
+        tmp=FILE.with_suffix('.tmp');tmp.write_text(json.dumps(snapshot,ensure_ascii=False,allow_nan=False),encoding='utf-8');tmp.replace(FILE)
+        if publish:
             try:
                 if send(render(data,updated,rev)):print('Suivi apprentissage GitHub actualise.',flush=True)
                 else:print('Suivi GitHub indisponible : entrainement local poursuivi.',flush=True)
             except (OSError,subprocess.SubprocessError):print('Suivi GitHub indisponible : entrainement local poursuivi.',flush=True)
-        FILE.parent.mkdir(parents=True,exist_ok=True)
-        tmp=FILE.with_suffix('.tmp');tmp.write_text(json.dumps(snapshot,ensure_ascii=False,allow_nan=False),encoding='utf-8');tmp.replace(FILE)
     except (OSError,ValueError,TypeError,AttributeError,OverflowError):
         print('Suivi local indisponible ; apprentissage poursuivi.',flush=True)
 if __name__=='__main__':
