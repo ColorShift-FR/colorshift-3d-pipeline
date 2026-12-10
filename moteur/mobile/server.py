@@ -237,13 +237,16 @@ class Store:
         report=read_json(self.local/'v6-2k-weights'/'report.json',{})
         calibration=read_json(self.local/'v6-2k-weights'/'mesh-calibrated-report.json',{})
         if not isinstance(calibration,dict):calibration={}
-        calibration={k:calibration[k] for k in ('steps','cycle','validation_iou','validation_count') if k in calibration}
+        calibration={k:calibration[k] for k in ('steps','cycle','validation_iou','validation_count','parameters','fine_steps','teacher_steps','fine_iou','fine_validation_step') if k in calibration}
         # Only named aggregate fields; never expose local paths, raw logs or secrets.
         d=s.get('data',{});m=report.get('metrics',{})
         worker=read_json(self.local/'worker.json',{})
         collection=read_json(self.local/'v4-auto'/'parallel-collection.json',{})
         if not isinstance(collection,dict) or not isinstance(worker,dict) or not worker.get('run_id') or worker.get('run_id')!=collection.get('run_id'):
             collection={}
+        teachers=read_json(self.local/'teachers-v1'/'status.json',{})
+        if not isinstance(teachers,dict) or not isinstance(worker,dict) or not worker.get('run_id') or teachers.get('run_id')!=worker.get('run_id'):teachers={}
+        teachers={k:teachers[k] for k in ('phase','cached','updated') if k in teachers}
         allowed=('status','done','total','accepted','retry_at','updated')
         acquisition={k:collection[k] for k in allowed if k in collection}
         keys=('status','phase','stage','cycle','batch','batches','weak_photos','weak_models',
@@ -251,8 +254,8 @@ class Store:
               'collection_status','wait_seconds','collection_retry_seconds','collection_candidates_done','collection_candidates_total','collection_accepted')
         metrics=('metrics_version','heldout_loss','diversity','detail','texture_ratio','iou','rgb_error',
                  'pose_accuracy','hr_2k_steps','hr_val_count','hr_loss','hr_baseline','lpips','dino','passed_fraction','real_angle_count','real_angle_groups','real_angle_accuracy','gallery_iou','top_iou','gallery_order',
-                 'pose_count','heldout_groups','heldout_count','hr_val_groups','joint_hr_2k_steps','parameters','intact_gallery_fraction')
-        return dict(mesh_calibration=calibration,collection=acquisition,data={k:d[k] for k in keys if k in d},metrics={k:m[k] for k in metrics if k in m},
+                 'pose_count','heldout_groups','heldout_count','hr_val_groups','joint_hr_2k_steps','parameters','intact_gallery_fraction','teacher_updates','rich_designs')
+        return dict(teachers=teachers,mesh_calibration=calibration,collection=acquisition,data={k:d[k] for k in keys if k in d},metrics={k:m[k] for k in metrics if k in m},
                     updated=s.get('updated'),age=max(0,int(time.time()-(self.local/'training-dashboard.json').stat().st_mtime)) if (self.local/'training-dashboard.json').is_file() else None,
                     report_cycle=report.get('cycle'),candidate_photo_ready=report.get('candidate_photo_ready'),
                     photo_ready=bool(report.get('photo_ready')),preview_id=self.preview_id(),pause_requested=self.pause_requested(),
