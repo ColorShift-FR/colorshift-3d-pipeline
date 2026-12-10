@@ -27,7 +27,7 @@ ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'v6-2k-weights'
 LEGACY=ROOT/'local'/'v5-weights'
 MODE='PHOTO_FIRST_POSE_2K_V6'
-METRICS_VERSION=10
+METRICS_VERSION=11
 ANGLE_LABELS=ROOT/'local'/'mobile'/'angle-labels'
 assert tuple(LEGACY_VIEWS)==LABEL_VIEWS[:20]
 COLLECTION_TIME_BUDGET=90
@@ -82,11 +82,18 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
     if not validation and not known:
         # No camera evidence: reconstruct the observed photo with an auxiliary
         # head. Never turn a side photo into a target for a novel camera.
-        observed=model.reconstruct_observed(reference(low_target)[None])
+        observed_input=F.interpolate(target[None],size=(512,512),mode='area' if target.shape[-1]>=512 else 'bilinear',**({} if target.shape[-1]>=512 else {'align_corners':False}))[0].to(device)
+        observed=model.reconstruct_observed(reference(observed_input)[None])
         loss=appearance(observed,low_target[None])
         if perceptual is not None:
             lp,sim=perceptual(F.interpolate(observed,size=low_target.shape[-2:],mode='bilinear',align_corners=False),low_target[None]);loss=loss+.25*lp+.2*(1-sim)
-        return loss,refs,poses,target,{'hr_level':0,'unposed':True}
+        level=0
+        if target.shape[-1]>=512 and rng is not None:
+            # Zero pose denotes the independent observed-photo task, not a
+            # camera angle. Only the appearance encoder/head and HR stages learn.
+            hr,level=patch_loss(model,observed,observed.new_zeros((1,4)),target,rng,joint=True,patches=2,full_512=True)
+            if level:loss=loss+hr
+        return loss,refs,poses,target,{'hr_level':level,'unposed':True}
     if known:j=nearest9(LABEL_VIEWS[label])
     else:
         # Unlabelled photos remain weak appearance supervision only.
@@ -136,11 +143,11 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
         base=pred
         pose=cameras(device)[j:j+1]
         seed=rng.randrange(2**30)
-        hr,level=patch_loss(model,base,pose,native,random.Random(seed),last_only=validation)
+        hr,level=patch_loss(model,base,pose,native,random.Random(seed),last_only=validation,joint=not validation,patches=2,full_512=True)
         metrics['hr_level']=level
         if level:
             if validation and level==3:
-                baseline,_=patch_loss(model,base,pose,native,random.Random(seed),baseline=True,last_only=True)
+                baseline,_=patch_loss(model,base,pose,native,random.Random(seed),baseline=True,last_only=True,patches=2,full_512=True)
                 metrics['hr_loss']=float(hr);metrics['hr_baseline']=float(baseline)
             elif not validation:loss=loss+hr
     if not validation and not manual:loss=.35*loss
@@ -190,7 +197,7 @@ def evaluate(model,manifest,rows,held,device,perceptual=None):
                 gallery_iou=sum(gallery_iou)/len(gallery_iou),top_iou=sum(top_iou)/len(top_iou),gallery_order=sum(gallery_order)/max(1,len(gallery_order)),
                 pose_accuracy=sum(pose_scores)/max(1,len(pose_scores)),pose_count=len(pose_scores),
                 real_angle_count=len(labelled),real_angle_groups=len({m['group'] for m in labelled}),real_angle_accuracy=mean(labelled,'real_angle_pass'),
-                hr_2k_steps=int(model.hr_steps[2]),hr_val_count=len(hr),hr_val_groups=len({m['group'] for m in hr}),hr_loss=mean(hr,'hr_loss'),hr_baseline=mean(hr,'hr_baseline'),
+                hr_2k_steps=int(model.hr_steps[2]),joint_hr_2k_steps=int(model.joint_hr_steps[2]),parameters=sum(p.numel() for p in model.parameters()),hr_val_count=len(hr),hr_val_groups=len({m['group'] for m in hr}),hr_loss=mean(hr,'hr_loss'),hr_baseline=mean(hr,'hr_baseline'),
                 heldout_loss=sum(real)/len(real) if real else None,
                 heldout_groups=len({model_group(x[1]['group']) for x in held}),
                 heldout_count=len(held),diversity=mean(q,'diversity',0.),detail=mean(q,'detail',0.),
@@ -228,7 +235,7 @@ def load_photo(path,ds,device):
         old=torch.load(LEGACY/'working.pt',map_location='cpu',weights_only=True)
         if old.get('version')==5 and old.get('dataset')==ds and old.get('origin')=='COLORSHIFT_RANDOM_INIT':
             missing,unexpected=model.load_state_dict(old['weights'],strict=False)
-            if unexpected or any(not k.startswith(('view_embed.','view_cond.','view_seed.','hr_stages.','hr_steps','angle_head.','top_','geometry.','geometry_mix.','observed_head.')) for k in missing):raise ValueError('Unsafe V5 migration')
+            if unexpected or any(not k.startswith(('view_embed.','view_cond.','view_seed.','hr_stages.','hr_steps','angle_head.','top_','geometry.','geometry_mix.','observed_head.','detail_encoder.','capacity_decoder.','joint_hr_steps')) for k in missing):raise ValueError('Unsafe V5 migration')
             print('Poids V5 transferes ; nouveaux etages et validation 2K a apprendre.',flush=True)
     return model.to(device),0
 def preview(model,mesh,ex,manifest,row,device,status):
@@ -238,7 +245,7 @@ def preview(model,mesh,ex,manifest,row,device,status):
             if not held:target=None;status+=' — auto-reconstruction visible (pas une validation)'
         else:
             refs,poses,cam,targets=calibrated(manifest,row,random.Random(42),device);target=targets[0];meta=[];name='Véhicule procédural fictif'
-        status+=' — apprentissage 512/1024/2048 : '+str(model.hr_steps.tolist())+' exercices ; 9 perspectives ; volume interne + grille native 256 px'
+        status+=' — apprentissage 512/1024/2048 : '+str(model.hr_steps.tolist())+' exercices ; 9 perspectives ; volume 32³ ; références 512 px ; raffinement 2K conjoint'
         hr_example=None
         if int(model.hr_steps[2])>0:
             with torch.no_grad():
@@ -287,6 +294,7 @@ def main():
     prior={s:[r for r in data['samples'] if r['split']==s] for s in ('train','validation','test')}
     model,cycle=load_photo(WEIGHTS/'working.pt',ds,device)
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4);run=0
+    print(f'Photo V11 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; supervision 512 / 1024 / 2048.',flush=True)
     next_collection_at=0.;last_collection_status='COLLECTING'
     while not a.cycles or run<a.cycles:
         if not wait_for_mobile_resume():
@@ -319,14 +327,16 @@ def main():
         print(f'Angles reels annotes : {labelled_train} TRAIN / {labelled_val} VALIDATION.',flush=True)
         cycle+=1;run+=1;rng=random.Random(731+cycle)
         hidden=exercises(rows,'train',731+cycle,20,False)
-        visible=self_exercises(rows,'train',901+cycle,20)
+        visible=self_exercises(rows,'train',901+cycle,32,rotate=True)
+        oriented=self_exercises([r for r in rows if valid_index(training_label(r))],'train',1101+cycle,24)
+        # Oriented pool is separate from the broad rotating appearance pool.
         # Reserve a separate pool for real supervised angle targets.
-        annotated=[ex for ex in hidden+visible if valid_index(training_label(ex[1]))]
+        annotated=list({ex[1]['sha256']:ex for ex in oriented+visible+hidden if valid_index(training_label(ex[1]))}.values())
         rng.shuffle(annotated)
         annotated.sort(key=lambda ex:valid_index(ex[1].get('angle_index')),reverse=True)
         unknown=[ex for ex in visible if not valid_index(training_label(ex[1]))]
         print(f'Supervision reelle : {len(annotated)} exercices avec angle manuel ou indice de titre ; {len(unknown)} reconstructions sans angle.',flush=True)
-        tr=hidden+visible
+        tr=hidden+visible+oriented
         val=exercises(rows,'validation',519,12,False)
         print(f'References coherentes : {len(hidden)} exercices reels multi-vues TRAIN / {len(val)} VALIDATION ; {len(visible)} reconstructions visibles.',flush=True)
         dashboard(dataset='COLORSHIFT_WEAK_REAL',photo_architecture='POSE_PROGRESSIVE_2048',focus='photo',stage='photo',cycle=cycle,phase='TRAINING',weak_photos=len(rows),weak_validation=sum(r['split']=='validation' for r in rows),weak_test=sum(r['split']=='test' for r in rows),weak_models=len({r['group'] for r in rows}),collection_status=status,collection_retry_seconds=max(0,int(next_collection_at-time.monotonic())))
@@ -337,18 +347,22 @@ def main():
             dashboard(sync=False,phase='VALIDATION')
             best,_=load_photo(best_path,ds,device);previous=evaluate(best,manifest,prior['validation'],val,device,perceptual);del best
         model.train();tasks=prior['train'].copy();rng.shuffle(tasks)
-        steps=48 if not tr else max(48,3*len(tr))
+        # One real step for one calibrated step; no artificial fixed 20-photo limit.
+        real_pool_size=len(annotated)+len(unknown)
+        steps=64 if not tr else max(64,min(128,2*real_pool_size))
         # Prefer actual high-resolution targets in the real-photo exercises.
         # The exercise selectors already prioritize ordinary vehicles and native detail.
         dashboard(sync=False,phase='TRAINING',batch=0,batches=steps)
         for i in range(steps):
             opt.zero_grad(set_to_none=True)
             hr_level=0
-            if tr and i%3==0:
-                pool=visible if (i//3)%2==0 and visible else (hidden or visible)
-                if annotated and (i//3)%2==0:ex=annotated[(i//6)%len(annotated)]
-                elif unknown:ex=unknown[(i//6)%len(unknown)]
-                else:ex=pool[(i//6)%len(pool)]
+            if tr and i%2==0:
+                n=i//2
+                # Cover the selected pools before repeating; alternate when both exist.
+                if annotated and unknown:
+                    pool=annotated if n%2==0 else unknown;idx=n//2
+                else:pool=annotated or unknown or visible or hidden;idx=n
+                ex=pool[idx%len(pool)]
                 loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng);hr_level=m['hr_level'];kind='apparence sans pose (tete separee)' if m.get('unposed') else 'photo reelle avec angle' 
             else:
                 row=tasks[i%len(tasks)]
@@ -363,7 +377,8 @@ def main():
                 loss=appearance(pred,target)+4*calibrated_geometry_loss(pred,target)+3*geom+.25*F.cross_entropy(logits,indices);kind='volume + 3 angles calibres'
             if not torch.isfinite(loss):raise ValueError('Nonfinite V5 loss')
             loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step()
-            if hr_level:model.hr_steps[:hr_level]+=1
+            if hr_level:
+                model.hr_steps[:hr_level]+=1;model.joint_hr_steps[:hr_level]+=1
             print(f'Photo V6 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {float(loss.detach()):.4f}',flush=True)
             dashboard(batch=i+1,batches=steps,train_loss=float(loss.detach()),collection_retry_seconds=max(0,math.ceil(next_collection_at-time.monotonic())))
         dashboard(phase='VALIDATION')
