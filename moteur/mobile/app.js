@@ -38,7 +38,7 @@ async function status(){
     $('mesh').textContent=d.photo_gate==='PASSED'?'Porte Photo franchie · vérifier le résultat 3D': 'En attente de validation Photo';
     $('open-2k').hidden=!s.has_2k;$('download-mesh').hidden=!s.has_mesh;
     $('metrics').replaceChildren();
-    for(const [label,value] of [['Références',fmt(d.weak_photos)],['Modèles',fmt(d.weak_models)],['Exercices 2K',fmt(d.photo_hr_2k_steps??m.hr_2k_steps)],['Angles synthétiques',pct(m.pose_accuracy)],['Angles réels annotés (validation)',fmt(m.real_angle_count)],['Angles réels corrects',pct(m.real_angle_accuracy)],['Détail',fmt(m.detail)],['Textures',pct(m.texture_ratio)],['Perte 2K',fmt(m.hr_loss)],['Perte photo',fmt(m.heldout_loss)],['Validation',pct(m.passed_fraction)]]){
+    for(const [label,value] of [['Références',fmt(d.weak_photos)],['Modèles',fmt(d.weak_models)],['Exercices 2K',fmt(d.photo_hr_2k_steps??m.hr_2k_steps)],['Angles synthétiques',pct(m.pose_accuracy)],['Ordre des 9 vues (synth.)',pct(m.gallery_order)],['Silhouettes 9 vues (synth.)',pct(m.gallery_iou)],['Dessus (synth.)',pct(m.top_iou)],['Angles réels annotés (validation)',fmt(m.real_angle_count)],['Angles réels corrects',pct(m.real_angle_accuracy)],['Détail',fmt(m.detail)],['Textures',pct(m.texture_ratio)],['Perte 2K',fmt(m.hr_loss)],['Perte photo',fmt(m.heldout_loss)],['Validation',pct(m.passed_fraction)]]){
         const el=node('div',undefined,'metric');el.append(node('span',label,'muted'),node('strong',value));$('metrics').append(el)
     }
 }
