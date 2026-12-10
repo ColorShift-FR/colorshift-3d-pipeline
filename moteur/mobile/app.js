@@ -1,9 +1,9 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let offset=0,mode='pending',snapshot=null,active='dashboard',busy=false,signedIn=false;
+let offset=0,mode='pending',snapshot=null,gallerySnapshot=null,active='dashboard',busy=false,signedIn=false;
 const notice=s=>{$('notice').textContent=s};
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
-function showLogin(){signedIn=false;$('workspace').hidden=true;$('login').hidden=false;$('connection').textContent='Connexion requise';$('ref-list').replaceChildren();snapshot=null}
+function showLogin(){signedIn=false;$('workspace').hidden=true;$('login').hidden=false;$('connection').textContent='Connexion requise';$('ref-list').replaceChildren();snapshot=null;gallerySnapshot=null;$('view-grid').replaceChildren()}
 async function request(path,data){
     const res=await fetch(path,{credentials:'same-origin',cache:'no-store',...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-CS-Request':'1'},body:JSON.stringify(data)})});
     if(res.status===401){showLogin();throw Error('Connexion requise ou code incorrect')}
@@ -58,11 +58,16 @@ async function refs(){
     $('ref-list').replaceChildren(...r.items.map(reference));
     $('prev-page').disabled=offset===0;$('next-page').disabled=offset+20>=r.total
 }
+async function gallery(){
+    const g=await request('/api/gallery');gallerySnapshot=g;$('view-grid').replaceChildren();
+    $('gallery-state').textContent=g.views.length?'20 vues disponibles. Touchez une vue pour la sélectionner.':'Aucune galerie complète disponible.';
+    for(const v of g.views){const b=node('button',undefined,'view-card');const im=node('img');im.alt=v.label;im.src=v.image;im.loading='lazy';b.append(im,node('span',v.label));b.onclick=()=>{$('view').value=v.view;document.querySelectorAll('.view-card').forEach(n=>n.classList.toggle('selected',n===b));notice('Vue '+v.view+' sélectionnée')};$('view-grid').append(b)}
+}
 async function safe(fn){try{await fn()}catch(e){notice(e.message);if(signedIn)$('connection').textContent='Connexion à vérifier'}}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>safe(async()=>{
     active=b.dataset.tab;for(const id of ['dashboard','references','gallery'])$(id).hidden=id!==active;
     document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-selected',String(n===b)));
-    if(active==='references')await refs();else await status()
+    if(active==='references')await refs();else {await status();if(active==='gallery')await gallery()}
 }));
 $('login-form').onsubmit=e=>{e.preventDefault();safe(async()=>{await request('/api/login',{password:$('password').value});$('password').value='';await status();notice('Connexion établie')})};
 $('pause-training').onclick=()=>safe(async()=>{await request('/api/control',{action:'pause'});await status();notice('Pause demandée à la fin du cycle')});
@@ -71,9 +76,10 @@ $('refresh-status').onclick=()=>safe(status);$('refresh-refs').onclick=()=>safe(
 $('filter').onchange=()=>{mode=$('filter').value;offset=0;safe(refs)};
 $('prev-page').onclick=()=>{offset=Math.max(0,offset-20);safe(refs)};
 $('next-page').onclick=()=>{offset+=20;safe(refs)};
+$('refresh-gallery').onclick=()=>safe(async()=>{await status();await gallery()});
 $('feedback-form').onsubmit=e=>{e.preventDefault();safe(async()=>{
-    if(!snapshot?.preview_id)throw Error('Aperçu indisponible');
-    await request('/api/feedback',{preview_id:snapshot.preview_id,view:Number($('view').value),reason:$('view-reason').value});notice('Signalement enregistré localement')
+    if(!gallerySnapshot?.preview_id||!gallerySnapshot.views.length)throw Error('Galerie indisponible');
+    await request('/api/feedback',{preview_id:gallerySnapshot.preview_id,view:Number($('view').value),reason:$('view-reason').value});notice('Signalement enregistré localement')
 })};
 $('logout').onclick=()=>safe(async()=>{await request('/api/logout',{});showLogin();notice('Déconnecté')});
 safe(status);
