@@ -1,7 +1,7 @@
 """Private local mobile workshop. Expose only via a private HTTPS Tailscale Serve.
 Only fixed lifecycle commands, no arbitrary shell, uploads or public binding.
 """
-import argparse, base64, hashlib, hmac, io, json, os, re, secrets, threading, time
+import argparse, base64, hashlib, hmac, io, json, os, re, secrets, sys, threading, time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie, CookieError
@@ -16,6 +16,8 @@ except ImportError:
 ENGINE=Path(__file__).resolve().parents[1]
 LOCAL=ENGINE.parent/'local'
 ASSETS=Path(__file__).resolve().parent
+sys.path.insert(0,str(ENGINE/'scripts'))
+from cs_angle_labels import options as angle_options,read_label,valid_index
 ID=re.compile(r'commons-[1-9][0-9]{0,20}\Z')
 HEX=re.compile(r'[a-f0-9]{64}\Z')
 REASONS={'incomplete','wrong_model','bad_mask','blurry','multiple_vehicles','other'}
@@ -96,6 +98,7 @@ class Store:
         self.preview=local/'apprentissage'
         self.reviews=local/'mobile'/'reviews'
         self.feedback=local/'mobile'/'feedback'
+        self.angle_labels=local/'mobile'/'angle-labels'
     def records(self):
         state=read_json(self.local/'v4-auto'/'collection.json',{})
         return {r['id']:r for r in state.get('records',[]) if isinstance(r,dict)
@@ -108,13 +111,16 @@ class Store:
         for ident,r in reversed(list(self.records().items())):
             review=self.decision(ident)
             decision=review.get('decision','pending')
-            if mode!='all' and decision!=mode:continue
+            label=read_label(self.angle_labels,r)
+            if mode=='angles':
+                if decision=='rejected' or r.get('mask_review')=='REJECTED' or label is not None:continue
+            elif mode!='all' and decision!=mode:continue
             q=r.get('weak_mask_quality',{})
             rows.append(dict(id=ident,group=r.get('group',''),title=r.get('title',''),
                 author=r.get('author',''),license=r.get('license',''),provider=r.get('provider',''),
                 source_page=r.get('source_page','') if str(r.get('source_page','')).startswith('https://commons.wikimedia.org/') else '',
                 resolution=q.get('target_resolution',256),split=r.get('split',''),
-                mask_review=r.get('mask_review',''),decision=decision,reason=review.get('reason','')))
+                mask_review=r.get('mask_review',''),decision=decision,reason=review.get('reason',''),angle_index=label))
         return dict(total=len(rows),items=rows[offset:offset+limit],offset=offset)
     def accept_pending(self,group=None):
         if group is not None and (not isinstance(group,str) or not group or len(group)>250):
@@ -134,9 +140,13 @@ class Store:
         result=[]
         for group,items in groups.items():
             pending=sum(r['decision']=='pending' for r in items)
-            if mode!='all' and not any(r['decision']==mode for r in items):continue
+            if mode=='angles':
+                items=[r for r in items if r['angle_index'] is None and r['decision']!='rejected' and r['mask_review']!='REJECTED']
+                if not items:continue
+                pending=sum(r['decision']=='pending' for r in items)
+            elif mode!='all' and not any(r['decision']==mode for r in items):continue
             result.append(dict(group=group,total=len(items),pending=pending,items=items))
-        return dict(total=len(result),items=result[offset:offset+limit],offset=offset)
+        return dict(total=len(result),items=result[offset:offset+limit],offset=offset,angle_options=angle_options())
     def thumbnail(self,ident,original=False):
         if not ID.fullmatch(ident):return None
         r=self.records().get(ident)
@@ -158,6 +168,16 @@ class Store:
                     sha256=r.get('sha256',''),updated=time.time())
         atomic_json(self.reviews/(ident+'.json'),record)
         return record
+    def label_angle(self,ident,index):
+        if not isinstance(ident,str) or not ID.fullmatch(ident):raise ValueError('Référence invalide')
+        if index is not None and not valid_index(index):raise ValueError('Angle invalide')
+        row=self.records().get(ident)
+        if not row or not isinstance(row.get('sha256'),str) or not HEX.fullmatch(row['sha256']):raise ValueError('Référence indisponible')
+        if index is not None and (self.decision(ident).get('decision')=='rejected' or row.get('mask_review')=='REJECTED'):
+            raise ValueError('Référence exclue')
+        data={'id':ident,'sha256':row['sha256'],'angle':index,'updated':time.time()}
+        atomic_json(self.angle_labels/(ident+'.json'),data)
+        return {'id':ident,'angle_index':index}
     def preview_options(self):
         groups={}
         for ident,row in self.records().items():
@@ -221,7 +241,7 @@ class Store:
               'weak_validation','photo_gate','photo_hr_2k_steps','photo_pose_accuracy','train_loss','validation_loss',
               'collection_status','wait_seconds','collection_retry_seconds','collection_candidates_done','collection_candidates_total','collection_accepted')
         metrics=('metrics_version','heldout_loss','diversity','detail','texture_ratio','iou','rgb_error',
-                 'pose_accuracy','hr_2k_steps','hr_val_count','hr_loss','hr_baseline','lpips','dino','passed_fraction')
+                 'pose_accuracy','hr_2k_steps','hr_val_count','hr_loss','hr_baseline','lpips','dino','passed_fraction','real_angle_count','real_angle_groups','real_angle_accuracy')
         return dict(data={k:d[k] for k in keys if k in d},metrics={k:m[k] for k in metrics if k in m},
                     updated=s.get('updated'),age=max(0,int(time.time()-(self.local/'training-dashboard.json').stat().st_mtime)) if (self.local/'training-dashboard.json').is_file() else None,
                     photo_ready=bool(report.get('photo_ready')),preview_id=self.preview_id(),pause_requested=self.pause_requested(),
@@ -277,12 +297,12 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/reference-groups':
                 q=parse_qs(url.query);offset=max(0,min(100000,int(q.get('offset',['0'])[0])))
                 mode=q.get('mode',['pending'])[0]
-                if mode not in ('all','pending','accepted','rejected'):raise ValueError('Filtre invalide')
+                if mode not in ('all','pending','accepted','rejected','angles'):raise ValueError('Filtre invalide')
                 return self.send_data(200,store.reference_groups(offset,10,mode))
             if path=='/api/references':
                 q=parse_qs(url.query);offset=max(0,min(100000,int(q.get('offset',['0'])[0])))
                 mode=q.get('mode',['pending'])[0]
-                if mode not in ('all','pending','accepted','rejected'):raise ValueError('Filtre invalide')
+                if mode not in ('all','pending','accepted','rejected','angles'):raise ValueError('Filtre invalide')
                 return self.send_data(200,store.reference_list(offset,20,mode))
             if path.startswith('/api/thumb/'):
                 ident=path.removeprefix('/api/thumb/')
@@ -330,6 +350,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/accept-pending':
                 if data.get('confirm') is not True:raise ValueError('Confirmation requise')
                 return self.send_data(200,self.server.store.accept_pending(data.get('group')))
+            if self.path=='/api/angle-label':return self.send_data(200,self.server.store.label_angle(data.get('id'),data.get('angle')))
             if self.path=='/api/review':return self.send_data(200,self.server.store.review(data.get('id'),data.get('decision'),data.get('reason')))
             if self.path=='/api/feedback':return self.send_data(200,self.server.store.report(data.get('view'),data.get('reason'),data.get('preview_id')))
             return self.error(404,'Action inconnue')
