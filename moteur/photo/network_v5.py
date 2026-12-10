@@ -7,6 +7,7 @@ import torch.nn.functional as F
 from cs_models import ConditionalBlock
 from cs_v4_models import cameras,VIEWS20,PRIMARY,pose_features,MAX_REFS
 from photo.refine_2k import RefineStage,render_2k
+from photo.views9 import cameras9,reflect_pose
 VERSION=6
 SIZE=256
 class PhotoV5(nn.Module):
@@ -23,6 +24,8 @@ class PhotoV5(nn.Module):
             nn.Conv2d(48,64,3,2,1),nn.GroupNorm(8,64),nn.SiLU())
         # Spatial pooling retains front/rear and left/right evidence.
         self.angle_head=nn.Sequential(nn.AdaptiveAvgPool2d((4,4)),nn.Flatten(),nn.Linear(64*16,128),nn.SiLU(),nn.Linear(128,20))
+        self.top_angle_head=nn.Linear(128,1)
+        self.top_embed=nn.Parameter(torch.zeros(32))
         self.keys=nn.Linear(64+6,64)
         self.query=nn.Sequential(nn.Linear(4,64),nn.SiLU(),nn.Linear(64,64))
         self.cond=nn.Sequential(nn.Linear(64+4,128),nn.SiLU(),nn.Linear(128,128))
@@ -34,11 +37,15 @@ class PhotoV5(nn.Module):
         self.refine=nn.Sequential(nn.Conv2d(20,24,3,padding=1),nn.SiLU(),nn.Conv2d(24,4,3,padding=1))
     def classify_angle(self,images):
         if images.ndim!=4 or images.shape[1]!=3:raise ValueError('RGB images required')
-        return self.angle_head(self.encoder(F.interpolate(images,size=(256,256),mode='bilinear',align_corners=False)))
+        features=self.encoder(F.interpolate(images,size=(256,256),mode='bilinear',align_corners=False))
+        hidden=self.angle_head[:-1](features)
+        return torch.cat([self.angle_head[-1](hidden),self.top_angle_head(hidden)],-1)
     def load_compatible(self,weights):
         missing,unexpected=self.load_state_dict(weights,strict=False)
         head_keys={k for k in self.state_dict() if k.startswith('angle_head.')}
-        if unexpected or (missing and set(missing)!=head_keys):raise ValueError('Incompatible Photo V6 checkpoint')
+        new_keys={k for k in self.state_dict() if k.startswith('top_')}
+        allowed=[set(),head_keys,new_keys,head_keys|new_keys]
+        if unexpected or set(missing) not in allowed:raise ValueError('Incompatible Photo V6 checkpoint')
         return bool(missing)
     def encode(self,refs,refposes):
         if refs.ndim!=5 or not 1<=refs.shape[1]<=MAX_REFS or refs.shape[2]!=3:raise ValueError('1 to 5 RGB references required')
@@ -59,12 +66,17 @@ class PhotoV5(nn.Module):
         x=torch.einsum('bvr,brchw->bvchw',weights,maps).flatten(0,1)
         flat=poses.flatten(0,1)
         ids=(flat[:,None]-cameras(flat.device)[None]).square().sum(-1).argmin(-1)
-        vid=self.view_embed(ids)
+        vid=self.view_embed(ids)+self.top_embed[None]*(flat[:,2:3]>.95).to(flat.dtype)
         c=self.cond(torch.cat([x.mean((-1,-2)),flat],1))+self.view_cond(vid)
         seed=(self.camera_seed(flat)+self.view_seed(vid)).reshape(b*n,32,8,8)
         # Explicit pose injection is not dependent on the global identity vector.
         # Preserve spatial reference features that the 16px bottleneck would discard.
         # The skip is camera-attention weighted; it is not a pasted input image.
+        # Distant or unknown input cameras must not dominate the target's pixel layout.
+        similarity=torch.einsum('bvc,brc->bvr',poses[:,:,:2],rp[:,:,:2])
+        nearby=(weights*rp[:,None,:,4]*((similarity+1)/2).clamp(0,1).pow(4)).sum(-1).flatten()[:,None,None,None]
+        spatial_weight=.35+.65*nearby
+        x=x*spatial_weight+x.mean((-1,-2),keepdim=True)*(1-spatial_weight)
         low=F.avg_pool2d(x,2)
         detail=x-F.interpolate(low,size=(32,32),mode='bilinear',align_corners=False)
         x=self.mid(torch.cat([self.spatial(low),F.interpolate(seed,size=(16,16),mode='bilinear',align_corners=False)],1),c)
@@ -80,7 +92,14 @@ class PhotoV5(nn.Module):
         a=raw[:,3:4].sigmoid()
         return (torch.cat([raw[:,:3].sigmoid()*a,a],1)*2-1).reshape(b,n,4,resolution,resolution)
     def forward(self,refs,poses,refposes,resolution=256):
-        return self.decode(self.encode(refs,refposes),poses,resolution)
+        # Right-hand views share the left-hand decoder through reflected inputs.
+        # Actual right-side evidence remains in the input; no image is pasted.
+        right=poses[...,0]<-1e-5
+        if not bool(right.any()):return self.decode(self.encode(refs,refposes),poses,resolution)
+        mirrored=self.decode(self.encode(refs.flip(-1),reflect_pose(refposes)),reflect_pose(poses),resolution).flip(-1)
+        if bool(right.all()):return mirrored
+        direct=self.decode(self.encode(refs,refposes),poses,resolution)
+        return torch.where(right[...,None,None,None],mirrored,direct)
 @torch.no_grad()
 def all_views(model,refs,refposes,chunk=2,resolution=256):
     state=model.encode(refs,refposes);poses=cameras(refs.device)[None].expand(len(refs),-1,-1)
