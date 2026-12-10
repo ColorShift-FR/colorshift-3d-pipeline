@@ -163,7 +163,7 @@ class Handler(BaseHTTPRequestHandler):
     def host(self):
         h=self.headers.get('Host','').lower()
         if h in ('127.0.0.1:'+str(self.server.server_port),'localhost:'+str(self.server.server_port)):return h
-        return h if re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+\.ts\.net(?::443)?',h) else ''
+        return h if re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+\.ts\.net(?::(?:443|8443))?',h) else ''
     def authenticated(self):
         try:
             jar=SimpleCookie(self.headers.get('Cookie',''))
