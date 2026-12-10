@@ -260,7 +260,7 @@ async function refs(){
     const pilot=mode==='pilot';
     $('accept-all').hidden=pilot;$('prev-page').hidden=pilot;$('next-page').hidden=pilot;
     if(pilot){
-        const r=await request('/api/reference-pilot');pilotPending=['NOT_STARTED','SCANNING','IMPORTING','DOWNLOADING','LOADING','ANALYSING'].includes(r.phase);
+        const r=await request('/api/reference-pilot');pilotPending=['NOT_STARTED','SCANNING','IMPORTING','DOWNLOADING','LOADING','ANALYSING','ERROR'].includes(r.phase);
         const phase={NOT_STARTED:'À lancer avec le moteur',SCANNING:'Lecture du corpus',IMPORTING:'Initialisation des bibliothèques',DOWNLOADING:'Téléchargement des fichiers du professeur',LOADING:'Chargement du professeur en mémoire',ANALYSING:'Analyse en cours',READY:'Test terminé · aucune décision appliquée',PAUSED:'Interrompu · reprise au prochain démarrage',NO_REFERENCES:'Aucune référence admissible',ERROR:'Test indisponible'};
         $('ref-count').textContent=(phase[r.phase]||r.phase)+' · '+r.items.length+' / '+(r.total||15)+' photos'+(r.phase==='DOWNLOADING'?' · fichiers '+r.files_done+' / 7 · '+r.current_file:'')+(r.error?' · '+r.error:'');
         $('ref-list').replaceChildren(node('p','Test de 15 références maximum. Les décisions et angles proposés sont des estimations. Rien ne sera appliqué à l’apprentissage sans accord.','muted'),...[...r.items,...(r.waiting||[])].map((item,i)=>pilotCard(item,r.angle_options,i)));
