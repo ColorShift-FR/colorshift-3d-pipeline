@@ -20,6 +20,7 @@ from photo.data_v5 import rgba,reference,exercises,real_tensors,self_exercises
 from train_colorshift import atomic_torch
 from cs_optim_state import pack_optim,restore_optim
 from cs_mesh_pretrain import practice as practice_mesh
+from cs_teacher_cache import TeacherWorker,distill
 from cs_reference_download import save
 from cs_training_dashboard import update as dashboard_update
 from cs_parallel_collection import Collector,STATUS as COLLECTION_STATUS
@@ -34,7 +35,7 @@ ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'v6-2k-weights'
 LEGACY=ROOT/'local'/'v5-weights'
 MODE='PHOTO_FIRST_POSE_2K_V6'
-METRICS_VERSION=12
+METRICS_VERSION=13
 ANGLE_LABELS=ROOT/'local'/'mobile'/'angle-labels'
 assert tuple(LEGACY_VIEWS)==LABEL_VIEWS[:20]
 COLLECTION_TIME_BUDGET=90
@@ -236,8 +237,8 @@ def checkpoint(path,model,ds,cycle,metrics,optim=None):
     data=dict(version=VERSION,dataset=ds,stage='photo',origin='COLORSHIFT_RANDOM_INIT',weights=clone(model),cycle=cycle,metrics=metrics,training_mode=MODE)
     if optim is not None:data['optimizer']=pack_optim(model,optim)
     atomic_torch(path,data)
-def load_photo(path,ds,device,resume_state=None):
-    model=PhotoV5()
+def load_photo(path,ds,device,resume_state=None,expert=False):
+    model=PhotoV5(expert=expert)
     if path.is_file():
         c=torch.load(path,map_location='cpu',weights_only=True)
         if c.get('version')!=VERSION or c.get('dataset')!=ds or c.get('origin')!='COLORSHIFT_RANDOM_INIT':raise ValueError('Incompatible V5 checkpoint')
@@ -249,7 +250,7 @@ def load_photo(path,ds,device,resume_state=None):
         old=torch.load(LEGACY/'working.pt',map_location='cpu',weights_only=True)
         if old.get('version')==5 and old.get('dataset')==ds and old.get('origin')=='COLORSHIFT_RANDOM_INIT':
             missing,unexpected=model.load_state_dict(old['weights'],strict=False)
-            if unexpected or any(not k.startswith(('view_embed.','view_cond.','view_seed.','hr_stages.','hr_steps','angle_head.','top_','geometry.','geometry_mix.','observed_head.','detail_encoder.','capacity_decoder.','joint_hr_steps')) for k in missing):raise ValueError('Unsafe V5 migration')
+            if unexpected or any(not k.startswith(('view_embed.','view_cond.','view_seed.','hr_stages.','hr_steps','angle_head.','top_','geometry.','geometry_mix.','observed_head.','detail_encoder.','capacity_decoder.','joint_hr_steps','expert.','teacher_heads.')) for k in missing):raise ValueError('Unsafe V5 migration')
             print('Poids V5 transferes ; nouveaux etages et validation 2K a apprendre.',flush=True)
     return model.to(device),0
 def preview(model,mesh,ex,manifest,row,device,status):
@@ -321,14 +322,21 @@ def main():
             shutil.copyfile(source,temp);temp.replace(dest)
             print('Sauvegarde avant V11 : '+name,flush=True)
     resume_state={}
-    model,cycle=load_photo(WEIGHTS/'working.pt',ds,device,resume_state=resume_state)
+    # Preserve the last compact working checkpoint before expanding parameters.
+    source=WEIGHTS/'working.pt';dest=WEIGHTS/'pre-v13'/'working.pt'
+    if source.is_file() and not dest.exists():
+        old=torch.load(source,map_location='cpu',weights_only=True)
+        compact=not any(k.startswith('expert.') for k in old.get('weights',{}));del old
+        if compact:
+            dest.parent.mkdir(parents=True,exist_ok=True);tmp=dest.with_suffix('.tmp');shutil.copyfile(source,tmp);tmp.replace(dest)
+    model,cycle=load_photo(WEIGHTS/'working.pt',ds,device,resume_state=resume_state,expert=True)
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4);run=0
     if restore_optim(model,opt,resume_state.pop('optimizer',None)):
         print(f'Etat optimiseur Photo restaure (cycle {cycle}).',flush=True)
     else:print(f'Optimiseur Photo initialise (poids du cycle {cycle} conserves).',flush=True)
-    print(f'Photo V12 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; supervision 512 / 1024 / 2048.',flush=True)
+    print(f'Photo V13 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; supervision 512 / 1024 / 2048.',flush=True)
     validation_cache=None
-    with Collector(a.budget) as collector:
+    with Collector(a.budget) as collector, TeacherWorker():
         while not a.cycles or run<a.cycles:
             if not wait_for_mobile_resume():
                 print('ColorShift Mobile : arrêt demandé, poids sauvegardés conservés.',flush=True)
@@ -389,7 +397,7 @@ def main():
                     previous=validation_cache[1];cached=True
                 else:
                     dashboard(sync=False,phase='VALIDATION')
-                    best,_=load_photo(best_path,ds,device);previous=evaluate(best,manifest,prior['validation'],val,device,perceptual);del best
+                    best,_=load_photo(best_path,ds,device,expert=True);previous=evaluate(best,manifest,prior['validation'],val,device,perceptual);del best
             model.train();tasks=prior['train'].copy();rng.shuffle(tasks)
             # One real step for one calibrated step; no artificial fixed 20-photo limit.
             real_pool_size=len(annotated)+len(unknown)
@@ -407,7 +415,9 @@ def main():
                         prepared=next_real.result()
                         # Keep only one upcoming example in RAM, never stage GPU tensors.
                         next_real=loader_pool.submit(real_tensors,real_schedule[(i//2+1)%len(real_schedule)],'cpu',True) if i+2<steps else None
-                        loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng,prepared=prepared);hr_level=m['hr_level'];kind='apparence sans pose (tete separee)' if m.get('unposed') else 'photo reelle avec angle' 
+                        loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng,prepared=prepared);hr_level=m['hr_level'];kind='apparence sans pose' if m.get('unposed') else 'photo reelle avec angle'
+                        teaching=distill(model,ex[1],prepared[2],device)
+                        if teaching is not None:loss=loss+.30*teaching;kind+=' + professeurs' 
                     else:
                         synthetic_index=i//2 if tr else i
                         row=tasks[synthetic_index%len(tasks)]
@@ -432,7 +442,7 @@ def main():
             accepted=previous is None or (ready(metrics) and not ready(previous)) or (ready(metrics)==ready(previous) and objective(metrics)<objective(previous))
             if accepted:checkpoint(best_path,model,ds,cycle,metrics)
             elif best_path.is_file() and not cached:
-                best,old_cycle=load_photo(best_path,ds,device)
+                best,old_cycle=load_photo(best_path,ds,device,expert=True)
                 checkpoint(best_path,best,ds,old_cycle,previous);del best
             if best_path.is_file():
                 st=best_path.stat();validation_cache=((fingerprint,st.st_size,st.st_mtime_ns),metrics if accepted else previous)
@@ -446,14 +456,14 @@ def main():
             if not ready(retained_metrics):
                 dashboard(sync=False,stage='mesh',focus='both',phase='TRAINING',batch=0,batches=8)
                 calibrated_mesh=practice_mesh(manifest,prior,WEIGHTS,ds,device,cycle,VERSION,budget=8,
-                    progress=lambda i,n:dashboard(sync=False,stage='mesh',batch=i,batches=n))
+                    progress=lambda i,n:dashboard(sync=False,stage='mesh',batch=i,batches=n),expert=True)
                 print(f"3D calibree independante : {calibrated_mesh['steps']} exercices ; IoU fictive {calibrated_mesh['validation_iou']:.1%}.",flush=True)
             # Continue adapting the retained Photo checkpoint even if a later candidate is rejected.
             retained=model if accepted else None
             if ready(retained_metrics):
-                if retained is None:retained,_=load_photo(best_path,ds,device)
+                if retained is None:retained,_=load_photo(best_path,ds,device,expert=True)
                 photo_cycle=int(torch.load(best_path,map_location='cpu',weights_only=True)['cycle'])
-                mesh=MeshV3(view_count=9).to(device)
+                mesh=MeshV3(view_count=9,expert=True).to(device)
                 mesh_path=WEIGHTS/'mesh9.pt'
                 mesh_work=WEIGHTS/'mesh9-working.pt'
                 resume=mesh_work if mesh_work.is_file() else mesh_path
@@ -464,13 +474,13 @@ def main():
                     if practice_path.is_file():
                         warm=torch.load(practice_path,map_location='cpu',weights_only=True)
                         if warm.get('dataset')==ds and warm.get('version')==VERSION and warm.get('stage')=='mesh_calibrated':
-                            mesh.load_state_dict(warm['weights'])
+                            mesh.load_compatible(warm['weights'])
                             mesh_optimizers={'calibrated':warm.get('optimizer')}
                         del warm
                 if resume.is_file():
                     c=torch.load(resume,map_location='cpu',weights_only=True)
                     if c.get('dataset')==ds:
-                        mesh.load_state_dict(c['weights'])
+                        mesh.load_compatible(c['weights'])
                         mesh_optimizers=c.get('optimizers',{}) or {}
                     del c
                 loader=DataLoader(Vehicles9(manifest,data['samples'],'train'),batch_size=1,shuffle=True)
@@ -501,7 +511,7 @@ def main():
                 if used and len(values)>=4 and candidate_mesh['validation_iou']>=.60:
                     previous_mesh=torch.load(mesh_path,map_location='cpu',weights_only=True) if mesh_path.is_file() else {}
                     if previous_mesh.get('metrics_version')!=METRICS_VERSION or previous_mesh.get('photo_cycle')!=photo_cycle or candidate_mesh['validation_iou']>=previous_mesh.get('validation_iou',0):atomic_torch(mesh_path,candidate_mesh)
-                    else:mesh.load_state_dict(previous_mesh['weights'])
+                    else:mesh.load_compatible(previous_mesh['weights'])
                 else:mesh=None
                 if retained is not model:
                     # Gallery shows the current photo candidate; a different retained
