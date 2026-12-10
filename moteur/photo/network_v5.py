@@ -8,6 +8,7 @@ from cs_models import ConditionalBlock
 from cs_v4_models import cameras,VIEWS20,PRIMARY,pose_features,MAX_REFS
 from photo.refine_2k import RefineStage,render_2k
 from photo.views9 import cameras9,reflect_pose
+from photo.spatial_volume import SpatialVolume
 VERSION=6
 SIZE=256
 class PhotoV5(nn.Module):
@@ -26,6 +27,8 @@ class PhotoV5(nn.Module):
         self.angle_head=nn.Sequential(nn.AdaptiveAvgPool2d((4,4)),nn.Flatten(),nn.Linear(64*16,128),nn.SiLU(),nn.Linear(128,20))
         self.top_angle_head=nn.Linear(128,1)
         self.top_embed=nn.Parameter(torch.zeros(32))
+        self.geometry=SpatialVolume()
+        self.geometry_mix=nn.Sequential(nn.Conv2d(64,64,3,padding=1),nn.GroupNorm(8,64),nn.SiLU(),nn.Conv2d(64,64,3,padding=1))
         self.keys=nn.Linear(64+6,64)
         self.query=nn.Sequential(nn.Linear(4,64),nn.SiLU(),nn.Linear(64,64))
         self.cond=nn.Sequential(nn.Linear(64+4,128),nn.SiLU(),nn.Linear(128,128))
@@ -44,7 +47,8 @@ class PhotoV5(nn.Module):
         missing,unexpected=self.load_state_dict(weights,strict=False)
         head_keys={k for k in self.state_dict() if k.startswith('angle_head.')}
         new_keys={k for k in self.state_dict() if k.startswith('top_')}
-        allowed=[set(),head_keys,new_keys,head_keys|new_keys]
+        geometry_keys={k for k in self.state_dict() if k.startswith(('geometry.','geometry_mix.'))}
+        allowed=[a|b for a in (set(),head_keys,new_keys,head_keys|new_keys) for b in (set(),geometry_keys)]
         if unexpected or set(missing) not in allowed:raise ValueError('Incompatible Photo V6 checkpoint')
         return bool(missing)
     def encode(self,refs,refposes):
@@ -54,9 +58,9 @@ class PhotoV5(nn.Module):
         x=F.interpolate(refs.flatten(0,1),size=(256,256),mode='bilinear',align_corners=False)
         maps=self.encoder(x).reshape(b,n,64,32,32)
         keys=self.keys(torch.cat([maps.mean((-1,-2)),refposes],-1))
-        return maps,keys,refposes
+        return maps,keys,refposes,self.geometry(maps)
     def decode(self,state,poses,resolution=256):
-        maps,keys,rp=state;b,n=poses.shape[:2]
+        maps,keys,rp,volume=state;b,n=poses.shape[:2]
         if resolution not in (128,256) or poses.shape!=(b,n,4):raise ValueError('Camera layout')
         q=self.query(poses)
         logits=torch.einsum('bvc,brc->bvr',q,keys)/8+rp[:,None,:,5]*.7
@@ -76,8 +80,12 @@ class PhotoV5(nn.Module):
         similarity=torch.einsum('bvc,brc->bvr',poses[:,:,:2],rp[:,:,:2])
         elevation=torch.einsum('bvc,brc->bvr',poses[:,:,2:4],rp[:,:,2:4])
         nearby=(weights*rp[:,None,:,4]*((similarity+1)/2).clamp(0,1).pow(4)*elevation.clamp(0,1).pow(4)).sum(-1).flatten()[:,None,None,None]
-        spatial_weight=.35+.65*nearby
+        spatial_weight=.10+.65*nearby
         x=x*spatial_weight+x.mean((-1,-2),keepdim=True)*(1-spatial_weight)
+        projected,coverage=self.geometry.project(volume,poses)
+        # The requested camera determines the spatial layout. Reference pixels
+        # supply appearance, with stronger transfer only for nearby cameras.
+        x=.30*x+.70*self.geometry_mix(projected)
         low=F.avg_pool2d(x,2)
         detail=x-F.interpolate(low,size=(32,32),mode='bilinear',align_corners=False)
         x=self.mid(torch.cat([self.spatial(low),F.interpolate(seed,size=(16,16),mode='bilinear',align_corners=False)],1),c)
@@ -90,8 +98,14 @@ class PhotoV5(nn.Module):
             x=F.interpolate(x,scale_factor=2,mode='bilinear',align_corners=False)
             raw=F.interpolate(raw,scale_factor=2,mode='bilinear',align_corners=False)
             raw=raw+self.refine(torch.cat([x,raw],1))
+        # Projected occupancy anchors silhouettes without preventing fine detail.
         a=raw[:,3:4].sigmoid()
+        geom=F.interpolate(coverage.flatten(0,1),size=a.shape[-2:],mode='bilinear',align_corners=False)
+        a=a*(.20+.80*geom)
         return (torch.cat([raw[:,:3].sigmoid()*a,a],1)*2-1).reshape(b,n,4,resolution,resolution)
+    def geometry_loss(self,refs,refposes,occupancy):
+        maps,_,_,_=self.encode(refs,refposes)
+        return self.geometry.occupancy_loss(maps,occupancy)
     def forward(self,refs,poses,refposes,resolution=256):
         # Right-hand views share the left-hand decoder through reflected inputs.
         # Actual right-side evidence remains in the input; no image is pasted.
