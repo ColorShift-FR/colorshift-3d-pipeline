@@ -78,6 +78,12 @@ function renderMetrics(s){
     overview.append(node('p',s.photo_ready?'Photo retenue : autorisation de la phase 3D':'Photo retenue : passage à la 3D bloqué','quality-headline'));
     if(s.candidate_photo_ready===true||s.candidate_photo_ready===false)overview.append(node('p',s.candidate_photo_ready?'Dernier candidat : critères franchis.':'Dernier candidat : critères non franchis.','muted'));
     if(!current)overview.append(node('p','Les seuils affichés sont ceux de V9 ; les anciennes mesures ne sont pas déclarées conformes.','muted'));
+    if(current){
+        const geometryOK=valid(m.gallery_order)&&m.gallery_order>=.8&&valid(m.gallery_iou)&&m.gallery_iou>=.65&&valid(m.top_iou)&&m.top_iou>=.6;
+        if(geometryOK)overview.append(node('p','Géométrie fictive : les trois objectifs principaux sont atteints.','quality-note'));
+        if(valid(m.passed_fraction)&&m.passed_fraction<.8)overview.append(node('p','Priorité : améliorer les galeries de voitures réelles.','quality-note'));
+        if(!valid(m.real_angle_accuracy))overview.append(node('p','Angles réels : pas encore de mesure exploitable.','quality-note'));
+    }
     overview.append(node('p','Aucun score global d’apprentissage : chaque critère est indépendant. Une bonne géométrie fictive ne garantit pas une bonne photo réelle.','muted'));
     const photo=group('1. Qualité des voitures réelles','Priorité : reconnaître fidèlement le véhicule, sans flou ni vues répétées.');
     min(photo,'Galeries réelles conformes','passed_fraction',.8,'percent','Part des exercices dont la galerie entière passe les contrôles de netteté, cadrage et diversité.');
@@ -90,7 +96,7 @@ function renderMetrics(s){
     min(real,'Cibles annotées évaluées','real_angle_count',4,'count','Nombre de cibles de validation réellement comparées, pas le total des annotations.');
     min(real,'Familles évaluées','real_angle_groups',2,'count','Familles de véhicules indépendantes dans la validation.');
     min(real,'Angles réels corrects','real_angle_accuracy',.75,'percent','Part des cibles annotées dont la vue demandée ressemble davantage à la cible que toutes les vues éloignées comparées.');
-    if(!valid(m.real_angle_accuracy)){const b=node('button','Renseigner les angles','secondary');b.onclick=()=>{document.querySelector('[data-tab="references"]').click();$('filter').value='angles';$('filter').dispatchEvent(new Event('change'))};real.append(b)}
+    if(!valid(m.real_angle_accuracy)){const b=node('button','Renseigner les angles','secondary');b.onclick=()=>{$('filter').value='angles';mode='angles';offset=0;document.querySelector('[data-tab="references"]').click()};real.append(b)}
     const geo=group('3. Géométrie sur des véhicules fictifs','Exercices procéduraux avec angles connus. Ce sont des tests de géométrie, pas du photoréalisme.');
     min(geo,'Ordre des neuf vues','gallery_order',.8,'percent','Vérifie que les perspectives correspondent à leur ordre plutôt qu’à une permutation.');
     min(geo,'Correspondance des silhouettes','gallery_iou',.65,'percent','Recouvrement moyen des silhouettes des neuf caméras.');
