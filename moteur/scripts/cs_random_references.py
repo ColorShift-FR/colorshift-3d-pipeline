@@ -339,8 +339,9 @@ def collect_round(budget=8,max_seconds=None,progress=None):
     seen=[h for h in seen if isinstance(h,str)]
     saved=0;status='COLLECTING';stats=Counter()
     state['round']+=1
+    processed=0
     for index,row in enumerate(candidates):
-        notify(index,len(candidates),saved)
+        notify(processed,len(candidates),saved)
         if max_seconds is not None and index>0 and time.monotonic()-started>=max_seconds:
             status='TIME_BUDGET'
             print('Budget temps collecte atteint : entrainement avec le corpus local.',flush=True)
@@ -348,6 +349,7 @@ def collect_round(budget=8,max_seconds=None,progress=None):
         attempt_id=str(row['id'])
         is_carapi=row.get('provider')=='Wikidata/direct'
         if saved>=budget or len(state['records'])>=MAX_PHOTOS:break
+        processed=index+1
         if is_carapi and not carapi_available(state):continue
         print(('Wikidata direct prioritaire : ' if is_carapi else 'CarImages secours : ')+row['group_id'],flush=True)
         try:
@@ -411,7 +413,7 @@ def collect_round(budget=8,max_seconds=None,progress=None):
         finally:
             state['attempted']=sorted(attempted);save(STATE,state)
     state['attempted']=sorted(attempted);save(STATE,state)
-    notify(min(index+1,len(candidates)),len(candidates),saved)
+    notify(processed,len(candidates),saved)
     del detector
     import torch
     if torch.cuda.is_available():torch.cuda.empty_cache()
