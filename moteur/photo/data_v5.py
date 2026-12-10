@@ -47,7 +47,16 @@ def exercises(rows,split,seed,limit=24,allow_self=False):
     ordered.sort(key=lambda g:any(known(r) for r in by[g]),reverse=True)
     for group in ordered:
         pool=by[group].copy();rng.shuffle(pool)
-        pool.sort(key=lambda r:(angle(r) is not None,known(r),r.get('weak_mask_quality',{}).get('target_resolution',256)),reverse=True)
+        if rotate:
+        # Sample across the entire corpus, not only the highest-resolution tier.
+        # Reserve half the slots for native HR and half for a shuffled broad pool.
+        hr=preferred_order([r for r in pool if r.get('weak_mask_quality',{}).get('target_resolution',256)>=512],lambda r:r['group'])
+        chosen=hr[:limit//2]
+        ids={r['sha256'] for r in chosen}
+        broad=preferred_order([r for r in pool if r['sha256'] not in ids],lambda r:r['group'])
+        chosen+=broad[:limit-len(chosen)]
+        return [([r],r,False) for r in chosen]
+    pool.sort(key=lambda r:(angle(r) is not None,known(r),r.get('weak_mask_quality',{}).get('target_resolution',256)),reverse=True)
         used=0
         for target in pool:
             # A generation may contain distinct paint, body and conversion variants.
@@ -60,17 +69,26 @@ def exercises(rows,split,seed,limit=24,allow_self=False):
 def real_tensors(exercise,device,weak_poses=False):
     refs,target,held=exercise
     # Neutralize the background for every exercise. Keep the native target resolution.
-    inputs=torch.stack([reference(rgba(Path(r['target']),256)) for r in refs])[None].to(device)
+    inputs=torch.stack([reference(rgba(Path(r['target']),512)) for r in refs])[None].to(device)
     def ref_angle(r):
         i=training_label(r) if weak_poses else r.get('angle_index')
         return LABEL_VIEWS[i] if valid_index(i) else None
     poses=torch.stack([pose_features(ref_angle(r),True) for r in refs])[None].to(device)
     return inputs,poses,rgba(Path(target['target'])),held
 
-def self_exercises(rows,split,seed,limit=8):
+def self_exercises(rows,split,seed,limit=8,rotate=False):
     known=lambda r:valid_index(training_label(r)) if split=='train' else angle(r) is not None
     pool=[r for r in rows if r['split']==split]
     random.Random(seed).shuffle(pool)
+    if rotate:
+        # Sample across the entire corpus, not only the highest-resolution tier.
+        # Reserve half the slots for native HR and half for a shuffled broad pool.
+        hr=preferred_order([r for r in pool if r.get('weak_mask_quality',{}).get('target_resolution',256)>=512],lambda r:r['group'])
+        chosen=hr[:limit//2]
+        ids={r['sha256'] for r in chosen}
+        broad=preferred_order([r for r in pool if r['sha256'] not in ids],lambda r:r['group'])
+        chosen+=broad[:limit-len(chosen)]
+        return [([r],r,False) for r in chosen]
     pool.sort(key=lambda r:(angle(r) is not None,known(r),r.get('weak_mask_quality',{}).get('target_resolution',256)),reverse=True)
     ordered=preferred_order(pool,lambda r:r['group'])
     ordered.sort(key=lambda r:(angle(r) is not None,known(r)),reverse=True)
