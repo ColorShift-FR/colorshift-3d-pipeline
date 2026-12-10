@@ -1,0 +1,122 @@
+"""Teacher targets only: no external generation, no photo uploads, no validation labels."""
+import os,sys,time,json,re,subprocess,threading
+from pathlib import Path
+import numpy as np
+import torch
+import torch.nn.functional as F
+from PIL import Image
+
+ROOT=Path(__file__).resolve().parents[1]
+CACHE=ROOT/'local'/'teachers-v1'
+DINO='facebook/dinov2-small'
+DEPTH='depth-anything/Depth-Anything-V2-Small-hf'
+DINO_REV='169e7c34622d7a7c466d7d9aabcec09c35c9a91e'
+DEPTH_REV='b4769fd619394250528294b658587285526fab1c'
+def target_path(row,root=CACHE):
+    key=row.get('weak_mask_sha256','')
+    if not isinstance(key,str) or not re.fullmatch('[a-f0-9]{64}',key):return None
+    return root/(key+'.npz')
+
+def read_targets(row,root=CACHE):
+    p=target_path(row,root)
+    if p is None:return None
+    try:
+        with np.load(p,allow_pickle=False) as f:
+            a,b=f['features'],f['depth']
+        if a.shape!=(384,16,16) or b.shape!=(1,64,64) or not np.isfinite(a).all() or not np.isfinite(b).all():return None
+        return torch.from_numpy(a.astype(np.float32)),torch.from_numpy(b.astype(np.float32))
+    except (OSError,ValueError,KeyError):return None
+
+def distill(model,row,target,device):
+    if model.teacher_heads is None or row.get('split')!='train':return None
+    cached=read_targets(row)
+    if cached is None:return None
+    from photo.data_v5 import reference
+    image=F.interpolate(target[None],size=(512,512),mode='bilinear',align_corners=False,antialias=True)[0].to(device)
+    maps=model.encode_maps(reference(image)[None])
+    feat,depth=(v[None].to(device) for v in cached)
+    p=F.interpolate(model.teacher_heads['features'](maps),size=(16,16),mode='bilinear',align_corners=False)
+    mask=F.interpolate((image[3:4]+1)[None]/2,size=(16,16),mode='area')
+    feature_loss=((1-F.cosine_similarity(p,feat,dim=1)[:,None])*mask).sum()/mask.sum().clamp_min(1)
+    z=F.interpolate(model.teacher_heads['depth'](maps),size=(64,64),mode='bilinear',align_corners=False).sigmoid()
+    mask=F.interpolate((image[3:4]+1)[None]/2,size=(64,64),mode='area')
+    # Relative monocular depth, not metric distance or 3D truth.
+    depth_loss=((z-depth).abs()*mask).sum()/mask.sum().clamp_min(1)
+    return feature_loss+.5*depth_loss
+
+class TeacherWorker:
+    def __init__(self):self.proc=None
+    def __enter__(self):
+        if os.environ.get('COLORSHIFT_TEACHERS','1')=='0':return self
+        env={**os.environ,'CUDA_VISIBLE_DEVICES':'','OMP_NUM_THREADS':'2','MKL_NUM_THREADS':'2','HF_HUB_DISABLE_TELEMETRY':'1','HF_HUB_ETAG_TIMEOUT':'10','HF_HUB_DOWNLOAD_TIMEOUT':'30'}
+        try:self.proc=subprocess.Popen([sys.executable,'-u',str(Path(__file__).resolve())],stdin=subprocess.PIPE,env=env)
+        except OSError:print('Professeurs indisponibles ; entrainement local maintenu.',flush=True)
+        return self
+    def __exit__(self,*args):
+        if self.proc is None:return
+        try:self.proc.stdin.close()
+        except OSError:pass
+        try:self.proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:self.proc.terminate();self.proc.wait()
+
+def run():
+    from cs_parallel_collection import acquire_writer_lock
+    from cs_reference_download import save
+    from cs_random_references import valid_records,read_state,MIN_FREE
+    import shutil
+    CACHE.mkdir(parents=True,exist_ok=True)
+    guard=acquire_writer_lock(CACHE/'writer.lock')
+    if guard is None:return
+    stop=threading.Event()
+    def monitor():
+        try:sys.stdin.buffer.read(1)
+        finally:stop.set()
+    threading.Thread(target=monitor,daemon=True).start()
+    def status(phase,count=0):
+        save(CACHE/'status.json',dict(phase=phase,cached=count,updated=time.time(),dino=DINO,depth=DEPTH))
+    def paused():
+        try:return json.loads((ROOT/'local'/'mobile'/'control.json').read_text(encoding='utf-8')).get('pause_requested') is True
+        except (OSError,ValueError,AttributeError):return False
+    try:
+        torch.set_num_threads(2);torch.set_num_interop_threads(1)
+        from transformers import AutoModel,AutoImageProcessor,AutoModelForDepthEstimation
+        status('LOADING')
+        dino=AutoModel.from_pretrained(DINO,revision=DINO_REV,trust_remote_code=False,use_safetensors=True).eval()
+        depth_processor=AutoImageProcessor.from_pretrained(DEPTH,revision=DEPTH_REV,trust_remote_code=False)
+        depth=AutoModelForDepthEstimation.from_pretrained(DEPTH,revision=DEPTH_REV,trust_remote_code=False,use_safetensors=True).eval()
+        mean=torch.tensor([.485,.456,.406])[None,:,None,None];std=torch.tensor([.229,.224,.225])[None,:,None,None]
+        while not stop.is_set():
+            if paused():status('PAUSED');stop.wait(3);continue
+            if shutil.disk_usage(CACHE).free<MIN_FREE:status('DISK_LOW');stop.wait(60);continue
+            rows=[r for r in valid_records(read_state()) if r['split']=='train']
+            pending=[r for r in rows if target_path(r) is not None and not target_path(r).is_file()]
+            count=len(rows)-len(pending)
+            status('ANALYSING' if pending else 'READY',count)
+            if not pending:stop.wait(30);continue
+            for row in pending[:16]:
+                if stop.is_set() or paused():break
+                try:
+                    with Image.open(row['target']) as source:
+                        rgba=source.convert('RGBA');bg=Image.new('RGBA',rgba.size,(127,127,127,255));bg.alpha_composite(rgba)
+                        rgb=bg.convert('RGB').resize((224,224),Image.Resampling.LANCZOS)
+                    x=torch.from_numpy(np.array(rgb).copy()).permute(2,0,1)[None].float()/255
+                    with torch.inference_mode():
+                        f=dino(pixel_values=(x-mean)/std).last_hidden_state[:,1:]
+                        if f.shape!=(1,256,384):raise ValueError('Teacher feature layout')
+                        f=F.normalize(f,dim=-1).transpose(1,2).reshape(384,16,16)
+                        d=depth(**depth_processor(images=rgb,return_tensors='pt')).predicted_depth[:,None]
+                        d=F.interpolate(d,size=(64,64),mode='bilinear',align_corners=False)[0]
+                        d=(d-d.min())/(d.max()-d.min()).clamp_min(1e-6)
+                    a,b=f.numpy().astype(np.float16),d.numpy().astype(np.float16)
+                    if not np.isfinite(a).all() or not np.isfinite(b).all():raise ValueError('Nonfinite teacher target')
+                    p=target_path(row);tmp=p.with_suffix('.tmp')
+                    with tmp.open('wb') as out:np.savez_compressed(out,features=a,depth=b)
+                    tmp.replace(p);count+=1;status('ANALYSING',count)
+                except (OSError,ValueError,RuntimeError) as exc:print('Reference professeur ignoree : '+type(exc).__name__,flush=True)
+            stop.wait(1)
+    except Exception as exc:
+        status('UNAVAILABLE')
+        print('Professeurs V13 indisponibles : '+type(exc).__name__+' ; apprentissage sans professeur continue.',flush=True)
+    finally:guard.close()
+
+if __name__=='__main__':run()
