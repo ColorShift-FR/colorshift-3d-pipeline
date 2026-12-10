@@ -56,9 +56,10 @@ class PhotoV5Tests(unittest.TestCase):
                passed_fraction=1.,diversity=.08,detail=.04,iou=.8,rgb_error=.1,
                texture_ratio=1.,lpips=.2,dino=.85,pose_count=6,pose_accuracy=.9,
                real_angle_count=4,real_angle_groups=2,real_angle_accuracy=.8,
+               gallery_iou=.8,top_iou=.75,gallery_order=.9,
                hr_2k_steps=30,hr_val_count=3,hr_val_groups=2,hr_loss=.1,hr_baseline=.2)
         self.assertTrue(ready(m))
-        for key,value in [('lpips',None),('dino',.5),('iou',.5),('texture_ratio',.1),('metrics_version',1),('pose_accuracy',.1),('real_angle_accuracy',.1),('real_angle_count',0),('hr_2k_steps',0),('hr_loss',.3)]:
+        for key,value in [('lpips',None),('dino',.5),('iou',.5),('texture_ratio',.1),('metrics_version',1),('pose_accuracy',.1),('gallery_order',.1),('top_iou',.1),('real_angle_accuracy',.1),('real_angle_count',0),('hr_2k_steps',0),('hr_loss',.3)]:
             self.assertFalse(ready({**m,key:value}))
     def test_two_references_for_heldout(self):
         rows=self.photo_rows(2,'validation')
@@ -209,3 +210,32 @@ class PhotoV5Tests(unittest.TestCase):
         m=PhotoV5()
         legacy={k:v for k,v in m.state_dict().items() if not k.startswith('top_')}
         self.assertTrue(PhotoV5().load_compatible(legacy))
+    def test_spatial_projection_and_geometry_learning(self):
+        from photo.spatial_volume import SpatialVolume
+        from photo.views9 import cameras9
+        from photo.losses_v5 import calibrated_geometry_loss
+        torch.set_num_threads(2)
+        module=SpatialVolume()
+        # A long, narrow occupancy grid must project differently from the front,
+        # the side and the vertical camera.
+        vol=torch.zeros(1,17,16,16,16)
+        vol[:,16]=-20
+        vol[:,16,5:10,6:10,2:14]=20
+        _,mask=module.project(vol,cameras9('cpu')[[0,2,8]][None])
+        self.assertGreater(float((mask[0,0]-mask[0,1]).abs().mean()),.05)
+        self.assertGreater(float((mask[0,1]-mask[0,2]).abs().mean()),.025)
+        maps=torch.rand(1,2,64,32,32)
+        vox=torch.zeros(1,32,32,32);vox[:,4:28,12:20,10:20]=1.
+        loss=module.occupancy_loss(maps,vox)
+        loss.backward()
+        self.assertGreater(float(module.seed.weight.grad.abs().sum()),0)
+        t=torch.full((3,4,64,64),-1.)
+        t[0,:,20:44,24:40]=1;t[1,:,20:44,8:56]=1;t[2,:,8:56,24:40]=1
+        self.assertLess(float(calibrated_geometry_loss(t,t)),float(calibrated_geometry_loss(t[:1].expand_as(t),t)))
+    def test_geometry_checkpoint_migration(self):
+        m=PhotoV5()
+        old={k:v for k,v in m.state_dict().items() if not k.startswith(('geometry.','geometry_mix.'))}
+        new=PhotoV5()
+        self.assertTrue(new.load_compatible(old))
+        self.assertTrue(torch.equal(m.camera_seed.weight,new.camera_seed.weight))
+        self.assertTrue(torch.equal(m.hr_steps,new.hr_steps))
