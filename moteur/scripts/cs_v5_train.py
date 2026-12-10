@@ -4,6 +4,7 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 from cs_v4_auto import collect,PRIOR_ROOT,build_prior,MIN_FREE,model_group
+from cs_random_references import read_state,valid_records
 from cs_dataset import load_manifest,safe_path,digest
 from cs_v4_models import cameras,VIEWS20,pose_features
 from cs_v4_train import clone,Vehicles,score
@@ -24,6 +25,17 @@ WEIGHTS=ROOT/'local'/'v6-2k-weights'
 LEGACY=ROOT/'local'/'v5-weights'
 MODE='PHOTO_FIRST_POSE_2K_V6'
 METRICS_VERSION=6
+COLLECTION_TIME_BUDGET=90
+
+def collection_retry_delay(status,state,now=None):
+    # Provider backoff must not stop local learning. Respect any persisted
+    # Retry-After; the existing collector checks it again before downloads.
+    if status=='RATE_LIMITED':
+        return max(600,int(state.get('retry_after',0)-(time.time() if now is None else now))+1)
+    if status in ('OFFLINE','COLLECTION_ERROR'):return 600
+    if status in ('EXHAUSTED','CACHE_FULL'):return 1800
+    return 0
+
 def calibrated(manifest,row,rng,device,unknown_refs=False):
     first=rng.randrange(20)
     az,el=VIEWS20[first]
@@ -180,7 +192,7 @@ def wait_for_mobile_resume():
         time.sleep(5)
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--cycles',type=int,default=0);p.add_argument('--budget',type=int,default=8);p.add_argument('--pause',type=int,default=120);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--cycles',type=int,default=0);p.add_argument('--budget',type=int,default=8);p.add_argument('--pause',type=int,default=30);a=p.parse_args()
     if a.cycles<0 or not 1<=a.budget<=12 or a.pause<30:raise ValueError('Invalid limits')
     if mobile_stop_requested():return 130
     if not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
@@ -191,31 +203,50 @@ def main():
     prior={s:[r for r in data['samples'] if r['split']==s] for s in ('train','validation','test')}
     model,cycle=load_photo(WEIGHTS/'working.pt',ds,device)
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4);run=0
+    next_collection_at=0.;last_collection_status='COLLECTING'
     while not a.cycles or run<a.cycles:
         if not wait_for_mobile_resume():
             print('ColorShift Mobile : arrêt demandé, poids sauvegardés conservés.',flush=True)
             return 130
         if shutil.disk_usage(WEIGHTS).free<MIN_FREE:dashboard(force=True,status='DISK_LOW',phase='FINISHED');return 2
-        model.cpu()
-        if perceptual is not None:perceptual.cpu()
-        torch.cuda.empty_cache();status,rows=collect(a.budget);model.to(device)
-        if perceptual is not None:perceptual.to(device)
+        dashboard(sync=False,status='RUNNING',phase='CORPUS',cycle=cycle+1,batch=0,batches=0,wait_seconds=0,
+                  collection_candidates_done=0,collection_candidates_total=0,collection_accepted=0)
+        if time.monotonic()>=next_collection_at:
+            model.cpu()
+            if perceptual is not None:perceptual.cpu()
+            torch.cuda.empty_cache()
+            def collection_progress(done,total,accepted):
+                dashboard(sync=False,phase='CORPUS',collection_status='COLLECTING',
+                          collection_candidates_done=done,collection_candidates_total=total,collection_accepted=accepted)
+            status,rows=collect(a.budget,max_seconds=COLLECTION_TIME_BUDGET,progress=collection_progress)
+            last_collection_status=status
+            next_collection_at=time.monotonic()+collection_retry_delay(status,read_state())
+            model.to(device)
+            if perceptual is not None:perceptual.to(device)
+        else:
+            status=last_collection_status
+            rows=valid_records(read_state())
+            print(f'Collecte en attente : {status} ; apprentissage local poursuivi avec {len(rows)} photos.',flush=True)
+        if status=='DISK_LOW':dashboard(force=True,status='DISK_LOW',phase='FINISHED');return 2
+        if mobile_stop_requested():return 130
         cycle+=1;run+=1;rng=random.Random(731+cycle)
         hidden=exercises(rows,'train',731+cycle,20,False)
         visible=self_exercises(rows,'train',901+cycle,20)
         tr=hidden+visible
         val=exercises(rows,'validation',519,12,False)
         print(f'References coherentes : {len(hidden)} exercices reels multi-vues TRAIN / {len(val)} VALIDATION ; {len(visible)} reconstructions visibles.',flush=True)
-        dashboard(dataset='COLORSHIFT_WEAK_REAL',photo_architecture='POSE_PROGRESSIVE_2048',focus='photo',stage='photo',cycle=cycle,phase='TRAINING',weak_photos=len(rows),weak_validation=sum(r['split']=='validation' for r in rows),weak_test=sum(r['split']=='test' for r in rows),weak_models=len({r['group'] for r in rows}),collection_status=status)
+        dashboard(dataset='COLORSHIFT_WEAK_REAL',photo_architecture='POSE_PROGRESSIVE_2048',focus='photo',stage='photo',cycle=cycle,phase='TRAINING',weak_photos=len(rows),weak_validation=sum(r['split']=='validation' for r in rows),weak_test=sum(r['split']=='test' for r in rows),weak_models=len({r['group'] for r in rows}),collection_status=status,collection_retry_seconds=max(0,int(next_collection_at-time.monotonic())))
         # Compare on the same held-out exercises each cycle, independently of mesh.
         best_path=WEIGHTS/'photo.pt'
         previous=None
         if best_path.is_file():
+            dashboard(sync=False,phase='VALIDATION')
             best,_=load_photo(best_path,ds,device);previous=evaluate(best,manifest,prior['validation'],val,device,perceptual);del best
         model.train();tasks=prior['train'].copy();rng.shuffle(tasks)
         steps=48 if not tr else max(48,3*len(tr))
         # Prefer actual high-resolution targets in the real-photo exercises.
         # The exercise selectors already prioritize ordinary vehicles and native detail.
+        dashboard(sync=False,phase='TRAINING',batch=0,batches=steps)
         for i in range(steps):
             opt.zero_grad(set_to_none=True)
             hr_level=0
@@ -292,11 +323,16 @@ def main():
         print('Validation Photo V6 2K : '+str(metrics)+' | 3D '+('autorisee' if ready(retained_metrics) else 'bloquee'),flush=True)
         del mesh
         if a.cycles and run>=a.cycles:break
-        deadline=time.monotonic()+(max(a.pause,600) if status in ('RATE_LIMITED','OFFLINE','COLLECTION_ERROR','EXHAUSTED','CACHE_FULL') else a.pause)
+        # Only the acquisition clock backs off on network failure; local
+        # training continues after a short cooldown with its normal workload.
+        deadline=time.monotonic()+a.pause
+        print(f'Prochain cycle dans {a.pause} s ; collecte {status}.',flush=True)
         while time.monotonic()<deadline:
             if mobile_stop_requested():
                 print('ColorShift Mobile : arrêt après sauvegarde.',flush=True)
                 return 130
+            dashboard(sync=False,phase='BETWEEN_CYCLES',wait_seconds=max(0,math.ceil(deadline-time.monotonic())),
+                      collection_retry_seconds=max(0,math.ceil(next_collection_at-time.monotonic())))
             time.sleep(min(2,max(0,deadline-time.monotonic())))
     dashboard(force=True,status='COMPLETE',phase='FINISHED');return 0
 if __name__=='__main__':raise SystemExit(main())
