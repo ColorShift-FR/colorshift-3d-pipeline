@@ -20,6 +20,7 @@ from photo.data_v5 import rgba,reference,exercises,real_tensors,self_exercises
 from train_colorshift import atomic_torch
 from cs_optim_state import pack_optim,restore_optim
 from cs_mesh_pretrain import practice as practice_mesh
+from cs_mesh_curriculum import cached_designs,photo_exercise
 from cs_teacher_cache import TeacherWorker,distill
 from cs_reference_download import save
 from cs_training_dashboard import update as dashboard_update
@@ -401,6 +402,7 @@ def main():
                     dashboard(sync=False,phase='VALIDATION')
                     best,_=load_photo(best_path,ds,device,expert=True);previous=evaluate(best,manifest,prior['validation'],val,device,perceptual);del best
             model.train();tasks=prior['train'].copy();rng.shuffle(tasks)
+            rich_root=WEIGHTS/'mesh-rich-v1';rich=cached_designs(rich_root);rng.shuffle(rich)
             # One real step for one calibrated step; no artificial fixed 20-photo limit.
             real_pool_size=len(annotated)+len(unknown)
             steps=64 if not tr else max(64,2*real_pool_size)
@@ -422,13 +424,16 @@ def main():
                         if teaching is not None:loss=loss+.30*teaching;kind+=' + professeurs';teacher_used=True 
                     else:
                         synthetic_index=i//2 if tr else i
-                        row=tasks[synthetic_index%len(tasks)]
-                        refs,poses,cam,target=calibrated(manifest,row,rng,device,unknown_refs=(synthetic_index%2==0),extra_target=True)
+                        if rich and synthetic_index%4==0:
+                            refs,poses,cam,target,occupancy=photo_exercise(rich_root,rich[(synthetic_index//4)%len(rich)],rng,device,unknown_refs=(synthetic_index%8==0))
+                        else:
+                            row=tasks[synthetic_index%len(tasks)]
+                            refs,poses,cam,target=calibrated(manifest,row,rng,device,unknown_refs=(synthetic_index%2==0),extra_target=True)
+                            import numpy as np
+                            occupancy=torch.from_numpy(np.load(safe_path(manifest.parent,row['occupancy']),allow_pickle=False)).float()[None].to(device)
                         local_indices=(cam[0,:,None]-cameras(device)[None]).square().sum(-1).argmin(-1)
                         indices=torch.tensor([LABEL_VIEWS.index(VIEWS20[int(k)]) for k in local_indices],device=device)
                         logits=model.classify_angle(torch.stack([reference(t) for t in target]))
-                        import numpy as np
-                        occupancy=torch.from_numpy(np.load(safe_path(manifest.parent,row['occupancy']),allow_pickle=False)).float()[None].to(device)
                         outputs,geom=model.forward_with_geometry(refs,cam,poses,occupancy)
                         pred=outputs[0]
                         loss=appearance(pred,target)+4*calibrated_geometry_loss(pred,target)+3*geom+.25*F.cross_entropy(logits,indices);kind='volume + 3 angles calibres'
@@ -443,6 +448,7 @@ def main():
             dashboard(phase='VALIDATION')
             metrics=evaluate(model,manifest,prior['validation'],val,device,perceptual)
             metrics['teacher_updates']=teacher_updates
+            metrics['rich_designs']=len(rich)
             checkpoint(WEIGHTS/'working.pt',model,ds,cycle,metrics,optim=opt)
             accepted=previous is None or (ready(metrics) and not ready(previous)) or (ready(metrics)==ready(previous) and objective(metrics)<objective(previous))
             if accepted:checkpoint(best_path,model,ds,cycle,metrics)
