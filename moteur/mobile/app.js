@@ -1,6 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 let offset=0,mode='pending',snapshot=null,gallerySnapshot=null,active='dashboard',busy=false,signedIn=false,programSubmitting=false;
+let previewOptions=[];
 const notice=s=>{$('notice').textContent=s};
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function showLogin(){signedIn=false;$('workspace').hidden=true;$('login').hidden=false;$('connection').textContent='Connexion requise';$('ref-list').replaceChildren();snapshot=null;gallerySnapshot=null;$('view-grid').replaceChildren()}
@@ -102,6 +103,7 @@ function groupCard(g){
     if(g.pending){const yes=node('button','Accepter le dossier','accept');yes.onclick=()=>safe(()=>acceptPending(g.group));card.append(yes)}
     const details=node('details');details.append(node('summary','Afficher toutes les photos du dossier'));
     for(const r of g.items)details.append(reference(r));
+    const choose=node('button','Utiliser pour les 20 vues','secondary');choose.onclick=()=>safe(async()=>{await selectPreview('group',g.group)});card.append(choose);
     card.append(details);return card
 }
 async function refs(){
@@ -112,7 +114,27 @@ async function refs(){
     $('prev-page').disabled=offset===0;$('next-page').disabled=offset+10>=r.total
 }
 
+async function loadPreviewChoice(){
+    const data=await request('/api/preview-choice');previewOptions=data.options||[];
+    const r=data.result||{},q=data.request||{};
+    $('preview-current').textContent=r.group?'Affiché : '+r.group+(r.cycle?' · cycle '+r.cycle:''):'Référence actuelle non identifiée';
+    $('preview-request').textContent=data.pending?'Choix enregistré : '+(q.group|| (q.mode==='next'?'autre référence':'rotation automatique'))+' · prochain cycle':r.state==='unavailable'?'Choix indisponible : aperçu automatique utilisé.':r.mode==='group'||r.mode==='next'?'Référence sélectionnée':'Rotation automatique';
+    filterPreviewOptions();
+}
+function filterPreviewOptions(){
+    const select=$('preview-model'),old=select.value;
+    const norm=s=>s.toLowerCase().replace(/[^a-z0-9]/g,'');const query=norm($('preview-search').value);
+    const options=previewOptions.filter(x=>norm(x.group).includes(query));
+    select.replaceChildren(...options.map(x=>{const o=node('option',x.group+' · '+x.count+' photo(s)');o.value=x.group;return o}));
+    if(options.some(x=>x.group===old))select.value=old;
+    $('preview-select').disabled=!options.length;
+}
+async function selectPreview(mode,group){
+    await request('/api/preview-choice',{mode,...(group?{group}:{})});
+    await loadPreviewChoice();notice('Choix transmis au moteur pour le prochain aperçu.');
+}
 async function gallery(){
+    await loadPreviewChoice();
     const g=await request('/api/gallery');gallerySnapshot=g;$('view-grid').replaceChildren();
     $('gallery-state').textContent=g.views.length?'20 vues disponibles. Touchez une vue pour la sélectionner.':'Aucune galerie complète disponible.';
     for(const v of g.views){const b=node('button',undefined,'view-card');const im=node('img');im.alt=v.label;im.src=v.image;im.loading='lazy';b.append(im,node('span',v.label));b.onclick=()=>{$('view').value=v.view;document.querySelectorAll('.view-card').forEach(n=>n.classList.toggle('selected',n===b));notice('Vue '+v.view+' sélectionnée')};$('view-grid').append(b)}
@@ -131,6 +153,10 @@ $('accept-all').onclick=()=>safe(()=>acceptPending());
 $('filter').onchange=()=>{mode=$('filter').value;offset=0;safe(refs)};
 $('prev-page').onclick=()=>{offset=Math.max(0,offset-10);safe(refs)};
 $('next-page').onclick=()=>{offset+=10;safe(refs)};
+$('preview-search').oninput=filterPreviewOptions;
+$('preview-select').onclick=()=>safe(()=>selectPreview('group',$('preview-model').value));
+$('preview-next').onclick=()=>safe(()=>selectPreview('next'));
+$('preview-auto').onclick=()=>safe(()=>selectPreview('auto'));
 $('refresh-gallery').onclick=()=>safe(async()=>{await status();await gallery()});
 $('feedback-form').onsubmit=e=>{e.preventDefault();safe(async()=>{
     if(!gallerySnapshot?.preview_id||!gallerySnapshot.views.length)throw Error('Galerie indisponible');
