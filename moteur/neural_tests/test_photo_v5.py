@@ -53,13 +53,13 @@ class PhotoV5Tests(unittest.TestCase):
         self.assertAlmostEqual(target_quality(target,target)['iou'],1.)
         self.assertLess(target_quality(flat,target)['texture_ratio'],.1)
         m=dict(metrics_version=METRICS_VERSION,heldout_groups=2,heldout_loss=.2,
-               passed_fraction=1.,diversity=.08,detail=.04,iou=.8,rgb_error=.1,
+               passed_fraction=1.,intact_gallery_fraction=1.,diversity=.08,detail=.04,iou=.8,rgb_error=.1,
                texture_ratio=1.,lpips=.2,dino=.85,pose_count=6,pose_accuracy=.9,
                real_angle_count=4,real_angle_groups=2,real_angle_accuracy=.8,
                gallery_iou=.8,top_iou=.75,gallery_order=.9,
                hr_2k_steps=30,joint_hr_2k_steps=25,hr_val_count=3,hr_val_groups=2,hr_loss=.1,hr_baseline=.2)
         self.assertTrue(ready(m))
-        for key,value in [('lpips',None),('dino',.5),('iou',.5),('texture_ratio',.1),('metrics_version',1),('pose_accuracy',.1),('gallery_order',.1),('top_iou',.1),('real_angle_accuracy',.1),('real_angle_count',0),('hr_2k_steps',0),('joint_hr_2k_steps',0),('hr_loss',.3)]:
+        for key,value in [('lpips',None),('dino',.5),('iou',.5),('texture_ratio',.1),('metrics_version',1),('pose_accuracy',.1),('gallery_order',.1),('intact_gallery_fraction',.5),('top_iou',.1),('real_angle_accuracy',.1),('real_angle_count',0),('hr_2k_steps',0),('joint_hr_2k_steps',0),('hr_loss',.3)]:
             self.assertFalse(ready({**m,key:value}))
     def test_two_references_for_heldout(self):
         rows=self.photo_rows(2,'validation')
@@ -248,7 +248,7 @@ class PhotoV5Tests(unittest.TestCase):
         black=self.photo_rows(2,color=(48,48,48,255))
         self.assertTrue(compatible(silver[0],silver[1]))
         self.assertFalse(compatible(silver[0],black[0]))
-    def test_unknown_real_image_does_not_train_camera_decoder(self):
+    def test_unknown_real_image_teaches_shared_pixels_not_camera_or_volume(self):
         from cs_v5_train import real_loss
         from cs_angle_labels import weak_angle,training_label
         torch.set_num_threads(2)
@@ -263,6 +263,8 @@ class PhotoV5Tests(unittest.TestCase):
         self.assertTrue(metrics['unposed']);self.assertEqual(metrics['hr_level'],0)
         loss.backward()
         self.assertGreater(float(model.observed_head[-1].weight.grad.abs().sum()),0)
+        self.assertGreater(float(model.out.weight.grad.abs().sum()),0)
+        self.assertGreater(float(model.refine[-1].weight.grad.abs().sum()),0)
         self.assertGreater(float(model.encoder[0].weight.grad.abs().sum()),0)
         self.assertIsNone(model.camera_seed.weight.grad)
         self.assertIsNone(model.geometry.seed.weight.grad)
@@ -324,3 +326,16 @@ class PhotoV5Tests(unittest.TestCase):
             a=real_loss(model,ex,'cpu',rng=random.Random(12))[0]
             b=real_loss(model,ex,'cpu',rng=random.Random(12),prepared=prepared)[0]
         self.assertTrue(torch.equal(a,b))
+    def test_fragmented_silhouettes_are_rejected(self):
+        from photo.losses_v5 import silhouette_integrity,view_quality9
+        mask=torch.zeros(9,1,128,128,dtype=torch.bool)
+        mask[:,:,40:80,25:100]=True
+        self.assertEqual(silhouette_integrity(mask),1.)
+        mask[0]=False
+        mask[0,:,40:60,10:30]=True
+        mask[0,:,40:60,50:70]=True
+        mask[0,:,40:60,90:110]=True
+        self.assertAlmostEqual(silhouette_integrity(mask),1/3)
+        rgba=mask.float().expand(-1,4,-1,-1)*2-1
+        self.assertFalse(view_quality9(rgba)['passed'])
+        self.assertAlmostEqual(view_quality9(rgba)['connected_min'],1/3)
