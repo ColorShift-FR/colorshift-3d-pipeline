@@ -33,7 +33,7 @@ def dashboard(**kwargs):
 from cs_training_preview import init_preview,publish_preview
 from cs_preview_choice import choose_preview,read_choice
 from torch.utils.data import DataLoader
-from concurrent.futures import ThreadPoolExecutor
+from cs_turbo import Prefetch,AdaptiveBatch,env_int,observed_batch_key,order_real_blocks,move
 ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'v6-2k-weights'
 LEGACY=ROOT/'local'/'v5-weights'
@@ -80,11 +80,15 @@ def calibrated(manifest,row,rng,device,unknown_refs=False,extra_target=False):
     poses=torch.stack([pose_features(None,True) if unknown_refs else pose_features(VIEWS20[j]) for j in ref_indices])[None].to(device)
     target=torch.stack([rgba(safe_path(manifest.parent,row['images'][VIEWS.index(VIEWS20[j])])) for j in targets]).to(device)
     return refs,poses,cameras(device)[targets][None],target
-def real_loss(model,ex,device,perceptual=None,rng=None,validation=False,prepared=None):
+def observed_rgb(target,device):
+    image=F.interpolate(target[None],size=(512,512),mode='area' if target.shape[-1]>=512 else 'bilinear',**({} if target.shape[-1]>=512 else {'align_corners':False}))[0]
+    return move(reference(image),device)
+
+def real_loss(model,ex,device,perceptual=None,rng=None,validation=False,prepared=None,observed_override=None):
     if prepared is None:refs,poses,target,held=real_tensors(ex,device,weak_poses=not validation)
     else:
         refs,poses,target,held=prepared
-        refs=refs.to(device);poses=poses.to(device)
+        refs=move(refs,device);poses=move(poses,device)
     manual=valid_index(ex[1].get('angle_index'))
     label=ex[1].get('angle_index') if validation else training_label(ex[1])
     if not validation and rng is not None and rng.random()<.5:
@@ -98,8 +102,10 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False,prepared
     if not validation and not known:
         # No camera evidence: reconstruct the observed photo with an auxiliary
         # head. Never turn a side photo into a target for a novel camera.
-        observed_input=F.interpolate(target[None],size=(512,512),mode='area' if target.shape[-1]>=512 else 'bilinear',**({} if target.shape[-1]>=512 else {'align_corners':False}))[0].to(device)
-        observed=model.reconstruct_observed(reference(observed_input)[None],resolution=resolution) if native else model.reconstruct_observed(reference(observed_input)[None])
+        if observed_override is None:
+            observed_input=observed_rgb(target,device)
+            observed=model.reconstruct_observed(observed_input[None],resolution=resolution) if native else model.reconstruct_observed(observed_input[None])
+        else:observed=observed_override
         loss=appearance(observed,low_target[None])
         if native:loss=loss+photographic_loss(observed,low_target[None])
         if perceptual is not None:
@@ -177,6 +183,43 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False,prepared
             elif not validation:loss=loss+hr
     if not validation and not manual:loss=.35*loss
     return loss,refs,poses,target,metrics
+def backward_real_batch(model,items,device,perceptual=None):
+    """True batched forward for compatible unposed photos; full per-photo losses.
+    Deterministic exercise seeds allow OOM retries without changing augmentation.
+    """
+    overrides={}
+    if all(observed_batch_key(ex) is not None for ex,prepared,seed in items):
+        groups={}
+        for i,(ex,prepared,seed) in enumerate(items):
+            target=prepared[2]
+            if random.Random(seed).random()<.5:target=target.flip(-1)
+            resolution=512 if getattr(model,'native_head',None) is not None and target.shape[-1]>=512 else 256
+            groups.setdefault(resolution,[]).append((i,observed_rgb(target,device)))
+        for resolution,group in groups.items():
+            batch=torch.stack([x for _,x in group])
+            mixed=torch.device(device).type=='cuda' and torch.cuda.is_bf16_supported() and os.environ.get('COLORSHIFT_TURBO_BF16','1')!='0'
+            with torch.autocast(device_type=torch.device(device).type,dtype=torch.bfloat16,enabled=mixed):
+                pred=model.reconstruct_observed(batch,resolution=resolution)
+            pred=pred.float()
+            for j,(i,_) in enumerate(group):overrides[i]=pred[j:j+1]
+    losses=[];reports=[]
+    for i,(ex,prepared,seed) in enumerate(items):
+        loss,_,_,_,m=real_loss(model,ex,device,perceptual,random.Random(seed),prepared=prepared,observed_override=overrides.get(i))
+        if not torch.isfinite(loss):raise ValueError('Nonfinite real batch loss')
+        losses.append(loss)
+        reports.append(dict(loss=float(loss.detach()),hr_level=m['hr_level'],teacher=False,unposed=bool(m.get('unposed'))))
+    torch.stack(losses).mean().backward()
+    # Teacher graphs run separately, after freeing the main pixel graphs.
+    del losses,overrides,loss
+    for i,(ex,prepared,seed) in enumerate(items):
+        teaching=distill(model,ex[1],prepared[2],device)
+        if teaching is not None:
+            value=.30*teaching
+            if not torch.isfinite(value):raise ValueError('Nonfinite teacher loss')
+            (value/len(items)).backward()
+            reports[i]['loss']+=float(value.detach());reports[i]['teacher']=True
+    return reports
+
 @torch.no_grad()
 def calibrated_gallery(manifest,row,device):
     # All nine target cameras are hidden: use other calibrated viewpoints.
@@ -386,8 +429,12 @@ def main():
     if restore_optim(model,opt,resume_state.pop('optimizer',None),allow_expansion=True):
         print(f'Etat optimiseur Photo restaure (cycle {cycle}).',flush=True)
     else:print(f'Optimiseur Photo initialise (poids du cycle {cycle} conserves).',flush=True)
-    print(f'Photo V15 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; decodeur natif 512 / raffinement 1024 / 2048.',flush=True)
+    print(f'Photo V16 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; decodeur natif 512 / raffinement 1024 / 2048.',flush=True)
     validation_cache=None
+    turbo=AdaptiveBatch(device,max_batch=env_int('COLORSHIFT_PHOTO_BATCH',4,1,4),start=2)
+    workers=env_int('COLORSHIFT_PREFETCH_WORKERS',2,1,4)
+    depth=env_int('COLORSHIFT_PREFETCH_DEPTH',4,4,8)
+    print(f'Turbo V16 : {workers} lecteurs CPU, file {depth}, lot Photo maximum {turbo.cap}.',flush=True)
     with Collector(a.budget) as collector, TeacherWorker(), PilotWorker():
         while not a.cycles or run<a.cycles:
             if not wait_for_mobile_resume():
@@ -458,24 +505,35 @@ def main():
             # steps per cycle to retain geometry and the nine camera conventions.
             real_pool_size=len(real_schedule)
             steps=64 if not tr else max(80,5*math.ceil(real_pool_size/4))
-            real_index=0
-            # Prefer actual high-resolution targets in the real-photo exercises.
-            # The exercise selectors already prioritize ordinary vehicles and native detail.
-            dashboard(sync=False,phase='TRAINING',batch=0,batches=steps)
-            with ThreadPoolExecutor(max_workers=1,thread_name_prefix='cs-photo-read') as loader_pool:
-                next_real=loader_pool.submit(real_tensors,real_schedule[0],'cpu',True) if tr else None
+            real_index=0;skip_until=0
+            planned=order_real_blocks(real_schedule,steps//5*4) if tr else []
+            turbo_start=time.perf_counter();turbo_updates=turbo.updates;turbo_retries=turbo.oom_retries
+            turbo.max_used=0;turbo.peak_bytes=0;synthetic_updates=0
+            dashboard(sync=False,phase='TRAINING',batch=0,batches=steps,turbo_batch=0,turbo_workers=workers,turbo_prefetch=depth)
+            with Prefetch(planned,lambda ex:real_tensors(ex,'cpu',True),workers=workers,depth=depth) as loader:
                 for i in range(steps):
+                    if i<skip_until:continue
                     opt.zero_grad(set_to_none=True)
                     hr_level=0;teacher_used=False;extra_native=False
                     if tr and i%5!=4:
-                        ex=real_schedule[real_index%len(real_schedule)]
-                        prepared=next_real.result()
-                        # Keep only one upcoming example in RAM, never stage GPU tensors.
-                        real_index+=1
-                        next_real=loader_pool.submit(real_tensors,real_schedule[real_index%len(real_schedule)],'cpu',True) if i+1<steps-1 else None
-                        loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng,prepared=prepared);hr_level=m['hr_level'];kind='apparence sans pose' if m.get('unposed') else 'photo reelle avec angle'
-                        teaching=distill(model,ex[1],prepared[2],device)
-                        if teaching is not None:loss=loss+.30*teaching;kind+=' + professeurs';teacher_used=True 
+                        ex=planned[real_index];key=observed_batch_key(ex)
+                        n=1
+                        if key is not None:
+                            bound=min(turbo.limit(),4-i%5,len(planned)-real_index)
+                            while n<bound and observed_batch_key(planned[real_index+n])==key:n+=1
+                        prepared=loader.take(n)
+                        items=[(planned[real_index+j],prepared[j],rng.randrange(2**30)) for j in range(n)]
+                        reports=turbo.run(items,opt,lambda part:backward_real_batch(model,part,device,perceptual),model.parameters())
+                        for report in reports:
+                            hr_level=report['hr_level']
+                            if report['teacher']:teacher_updates+=1
+                            if hr_level:model.hr_steps[:hr_level]+=1;model.joint_hr_steps[:hr_level]+=1
+                        real_index+=n;skip_until=i+n
+                        reported=sum(x['loss'] for x in reports)/n
+                        print(f'Photo V16 | {i+n}/{steps} | {n} exercice(s) reel(s) | lot GPU max {turbo.max_used} | perte {reported:.4f}',flush=True)
+                        dashboard(batch=i+n,batches=steps,train_loss=reported,collection_retry_seconds=0,turbo_batch=turbo.max_used,turbo_retries=turbo.oom_retries-turbo_retries)
+                        del items,prepared,reports
+                        continue
                     else:
                         synthetic_index=i//5 if tr else i
                         if rich and synthetic_index%4==0:
@@ -503,15 +561,20 @@ def main():
                         native_loss=.5*appearance(down,target[:1])+.25*photographic_loss(down,target[:1])
                         if not torch.isfinite(native_loss):raise ValueError('Nonfinite native loss')
                         native_loss.backward();reported+=float(native_loss.detach());del high,native_loss
-                    torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True);opt.step()
+                    torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True);opt.step();synthetic_updates+=1
                     if teacher_used:teacher_updates+=1
                     if hr_level:
                         model.hr_steps[:hr_level]+=1;model.joint_hr_steps[:hr_level]+=1
-                    print(f'Photo V15 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {reported:.4f}',flush=True)
+                    print(f'Photo V16 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {reported:.4f}',flush=True)
                     dashboard(batch=i+1,batches=steps,train_loss=reported,collection_retry_seconds=0)
             opt.zero_grad(set_to_none=True)
+            torch.cuda.synchronize()
+            train_seconds=max(.001,time.perf_counter()-turbo_start)
+            turbo_report=dict(turbo_photo_batch=turbo.max_used,turbo_photo_updates=turbo.updates-turbo_updates+synthetic_updates,turbo_photo_examples=steps,turbo_photo_seconds=train_seconds,turbo_examples_hour=steps*3600/train_seconds,turbo_oom_retries=turbo.oom_retries-turbo_retries,turbo_peak_mib=round(turbo.peak_bytes/1024**2),turbo_workers=workers,turbo_prefetch=depth)
+            print(f"Turbo Photo : {steps} exercices en {train_seconds:.1f}s ; {turbo_report['turbo_examples_hour']:.0f}/h (hors validation).",flush=True)
             dashboard(phase='VALIDATION')
             metrics=evaluate(model,manifest,prior['validation'],val,device,perceptual,observed_held=observed_val)
+            metrics.update(turbo_report)
             metrics['teacher_updates']=teacher_updates
             metrics['rich_designs']=len(rich)
             checkpoint(WEIGHTS/'working.pt',model,ds,cycle,metrics,optim=opt)
@@ -600,7 +663,7 @@ def main():
             request=read_choice(choice_path)
             previous_choice=read_choice(result_path)
             ex,choice=choose_preview(rows,val,tr,request,previous_choice,cycle)
-            caption='V15 · Cycle '+str(cycle)+' — '+('Candidat retenu' if accepted else 'Candidat non retenu')+' — '+('Validation globale Photo franchie' if ready(metrics) else 'Validation globale Photo NON FRANCHIE')+' — '+('3D en adaptation' if mesh is not None else '3D calibrée indépendante')+' — Aperçu de diagnostic, hors score global'
+            caption='V16 · Cycle '+str(cycle)+' — '+('Candidat retenu' if accepted else 'Candidat non retenu')+' — '+('Validation globale Photo franchie' if ready(metrics) else 'Validation globale Photo NON FRANCHIE')+' — '+('3D en adaptation' if mesh is not None else '3D calibrée indépendante')+' — Aperçu de diagnostic, hors score global'
             if preview(model,mesh,ex,manifest,prior['validation'][0],device,caption):
                 result_path.parent.mkdir(parents=True,exist_ok=True)
                 save(result_path,{**choice,'cycle':cycle})
