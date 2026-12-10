@@ -23,7 +23,7 @@ ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'v6-2k-weights'
 LEGACY=ROOT/'local'/'v5-weights'
 MODE='PHOTO_FIRST_POSE_2K_V6'
-METRICS_VERSION=5
+METRICS_VERSION=6
 def calibrated(manifest,row,rng,device,unknown_refs=False):
     first=rng.randrange(20)
     az,el=VIEWS20[first]
@@ -192,6 +192,7 @@ def main():
         visible=self_exercises(rows,'train',901+cycle,20)
         tr=hidden+visible
         val=exercises(rows,'validation',519,12,False)
+        print(f'References coherentes : {len(hidden)} exercices reels multi-vues TRAIN / {len(val)} VALIDATION ; {len(visible)} reconstructions visibles.',flush=True)
         dashboard(dataset='COLORSHIFT_WEAK_REAL',photo_architecture='POSE_PROGRESSIVE_2048',focus='photo',stage='photo',cycle=cycle,phase='TRAINING',weak_photos=len(rows),weak_validation=sum(r['split']=='validation' for r in rows),weak_test=sum(r['split']=='test' for r in rows),weak_models=len({r['group'] for r in rows}),collection_status=status)
         # Compare on the same held-out exercises each cycle, independently of mesh.
         best_path=WEIGHTS/'photo.pt'
