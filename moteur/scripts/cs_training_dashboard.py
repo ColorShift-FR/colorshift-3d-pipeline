@@ -65,7 +65,29 @@ def render(data,updated,rev):
     return '\n'.join(lines)+'\n'
 def send(body):
     return subprocess.run(['gh','issue','edit',str(ISSUE),'--repo',REPO,'--body',body],capture_output=True,encoding='utf-8',errors='replace',timeout=12,env={**os.environ,'GH_PROMPT_DISABLED':'1'}).returncode==0
-def update(force=False,reset=False,enabled=None,sync=True,**changes):
+# The trainer can publish remote summaries without blocking local work.
+# At most one request in flight; later updates replace no local measurements.
+_sync_pool=None
+_sync_future=None
+def publish_remote(body):
+    try:
+        if send(body):print('Suivi apprentissage GitHub actualise.',flush=True)
+        else:print('Suivi GitHub indisponible : entrainement local poursuivi.',flush=True)
+    except (OSError,subprocess.SubprocessError):print('Suivi GitHub indisponible : entrainement local poursuivi.',flush=True)
+
+def remote_update(body,background=False):
+    global _sync_pool,_sync_future
+    if background:
+        if _sync_future is not None and not _sync_future.done():return
+        if _sync_pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+            _sync_pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='cs-dashboard')
+        _sync_future=_sync_pool.submit(publish_remote,body)
+    else:
+        if _sync_future is not None:_sync_future.result()
+        publish_remote(body)
+
+def update(force=False,reset=False,enabled=None,sync=True,async_sync=False,**changes):
     if enabled is None:enabled=os.environ.get('CS_TRAINING_SYNC')=='1'
     if not enabled:return
     try:
@@ -82,11 +104,7 @@ def update(force=False,reset=False,enabled=None,sync=True,**changes):
         # The local/mobile snapshot must be available before a slow GitHub call.
         FILE.parent.mkdir(parents=True,exist_ok=True)
         tmp=FILE.with_suffix('.tmp');tmp.write_text(json.dumps(snapshot,ensure_ascii=False,allow_nan=False),encoding='utf-8');tmp.replace(FILE)
-        if publish:
-            try:
-                if send(render(data,updated,rev)):print('Suivi apprentissage GitHub actualise.',flush=True)
-                else:print('Suivi GitHub indisponible : entrainement local poursuivi.',flush=True)
-            except (OSError,subprocess.SubprocessError):print('Suivi GitHub indisponible : entrainement local poursuivi.',flush=True)
+        if publish:remote_update(render(data,updated,rev),background=async_sync)
     except (OSError,ValueError,TypeError,AttributeError,OverflowError):
         print('Suivi local indisponible ; apprentissage poursuivi.',flush=True)
 if __name__=='__main__':
