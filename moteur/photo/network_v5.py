@@ -16,6 +16,8 @@ class PhotoV5(nn.Module):
     def __init__(self,expert=False):
         super().__init__()
         self.expert=PhotoExpert() if expert else None
+        # Native 512 output from learned 128px features, not a 256px RGBA resize.
+        self.native_head=nn.Sequential(nn.Conv2d(16,96,3,padding=1),nn.PixelShuffle(2),nn.GroupNorm(6,24),nn.SiLU(),nn.Conv2d(24,64,3,padding=1),nn.PixelShuffle(2),nn.GroupNorm(4,16),nn.SiLU(),nn.Conv2d(16,4,3,padding=1)) if expert else None
         self.teacher_heads=nn.ModuleDict({'features':nn.Conv2d(64,384,1),'depth':nn.Conv2d(64,1,1)}) if expert else None
         self.view_embed=nn.Embedding(20,32)
         self.view_cond=nn.Linear(32,128,bias=False)
@@ -57,7 +59,7 @@ class PhotoV5(nn.Module):
         high=self.detail_encoder(F.interpolate(images,size=(512,512),mode='bilinear',align_corners=False,antialias=True))
         maps=low+high
         return self.expert(maps) if self.expert is not None else maps
-    def reconstruct_observed(self,images):
+    def reconstruct_observed(self,images,resolution=256):
         features=self.encode_maps(images)
         # Real photos without pose labels also teach the shared pixel decoder.
         # A separate observed task supplies spatial evidence, not camera targets.
@@ -65,8 +67,9 @@ class PhotoV5(nn.Module):
         n=features.shape[0]
         neutral=features.new_zeros((n,128))
         seed=features.new_zeros((n,32,8,8))
-        shared=self.decode_pixels(features,seed,neutral,256)
-        raw=.5*(raw_observed+shared);alpha=raw[:,3:4].sigmoid()
+        shared=self.decode_pixels(features+self.capacity_decoder(features),seed,neutral,resolution)
+        raw_observed=F.interpolate(raw_observed,size=(resolution,resolution),mode='bilinear',align_corners=False)
+        raw=.2*raw_observed+.8*shared;alpha=raw[:,3:4].sigmoid()
         return torch.cat([raw[:,:3].sigmoid()*alpha,alpha],1)*2-1
     def classify_angle(self,images):
         if images.ndim!=4 or images.shape[1]!=3:raise ValueError('RGB images required')
@@ -83,6 +86,8 @@ class PhotoV5(nn.Module):
         allowed=[a|b|c|d for a in (set(),head_keys,new_keys,head_keys|new_keys) for b in (set(),geometry_keys) for c in (set(),observed_keys) for d in (set(),expansion)]
         expert_keys={k for k in self.state_dict() if k.startswith(('expert.','teacher_heads.'))}
         allowed=allowed+[a|expert_keys for a in allowed]
+        native_keys={k for k in self.state_dict() if k.startswith('native_head.')}
+        allowed=allowed+[a|native_keys for a in allowed]
         if unexpected or set(missing) not in allowed:raise ValueError('Incompatible Photo V6 checkpoint')
         return bool(missing)
     def encode(self,refs,refposes):
@@ -94,7 +99,7 @@ class PhotoV5(nn.Module):
         return maps,keys,refposes,self.geometry(maps)
     def decode(self,state,poses,resolution=256):
         maps,keys,rp,volume=state;b,n=poses.shape[:2]
-        if resolution not in (128,256) or poses.shape!=(b,n,4):raise ValueError('Camera layout')
+        if resolution not in ((128,256,512) if self.native_head is not None else (128,256)) or poses.shape!=(b,n,4):raise ValueError('Camera layout')
         q=self.query(poses)
         logits=torch.einsum('bvc,brc->bvr',q,keys)/8+rp[:,None,:,5]*.7
         # Known input poses favor spatial information from nearby views.
@@ -136,6 +141,9 @@ class PhotoV5(nn.Module):
             if i==0:x=x+.25*detail
             x=block(x,c)
         raw=self.out(x)
+        if self.native_head is not None and resolution==512:
+            # Native learned sub-pixel features preserve spatial detail.
+            return self.native_head(x)+F.interpolate(raw,size=(512,512),mode='bilinear',align_corners=False)
         if resolution==256:
             x=F.interpolate(x,scale_factor=2,mode='bilinear',align_corners=False)
             raw=F.interpolate(raw,scale_factor=2,mode='bilinear',align_corners=False)
@@ -199,5 +207,6 @@ def iter_2k9(model,refs,refposes):
     poses=cameras9(refs.device);states=model.prepare_views(refs,refposes)
     for i in range(9):
         pose=poses[i:i+1]
-        base=model.decode_prepared(states,pose[None])[:,0]
+        resolution=512 if model.native_head is not None else 256
+        base=model.decode_prepared(states,pose[None],resolution)[:,0]
         yield i,render_2k(model,base,pose),base[0].float().cpu()
