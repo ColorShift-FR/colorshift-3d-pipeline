@@ -1,12 +1,34 @@
 """V16 throughput controls. One optimizer writer, bounded CPU queue."""
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-import gc,os,time
+import gc,os
 import torch
 
 def env_int(name,default,low,high):
     try:return max(low,min(high,int(os.environ.get(name,str(default)))))
     except ValueError:return default
+
+def available_ram():
+    try:
+        if os.name=='nt':
+            import ctypes
+            class Status(ctypes.Structure):
+                _fields_=[('length',ctypes.c_ulong),('load',ctypes.c_ulong)]+[(k,ctypes.c_ulonglong) for k in ('total','available','page_total','page_available','virtual_total','virtual_available','extended')]
+            status=Status();status.length=ctypes.sizeof(status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):return int(status.available)
+        else:
+            return int(os.sysconf('SC_AVPHYS_PAGES')*os.sysconf('SC_PAGE_SIZE'))
+    except (OSError,ValueError,AttributeError):pass
+    return None
+
+def loader_settings():
+    workers=min(env_int('COLORSHIFT_PREFETCH_WORKERS',2,1,4),max(1,(os.cpu_count() or 2)//2))
+    depth=env_int('COLORSHIFT_PREFETCH_DEPTH',4,1,8)
+    free=available_ram()
+    if free is not None:
+        if free<1024**3:workers=1;depth=1
+        elif free<2*1024**3:workers=1;depth=min(depth,2)
+    return min(workers,depth),depth
 
 class Prefetch:
     def __init__(self,items,load,workers=2,depth=4):
@@ -39,7 +61,8 @@ class AdaptiveBatch:
         if self.cuda and self.size>1:
             free,total=torch.cuda.mem_get_info(self.device)
             # Other processes may occupy VRAM. Leave room for activations.
-            if free<min(768*1024**2,total*.10):return 1
+            cached=max(0,torch.cuda.memory_reserved(self.device)-torch.cuda.memory_allocated(self.device))
+            if free+cached<min(768*1024**2,total*.10):return 1
         return self.size
     def run(self,items,optimizer,backward,parameters):
         """backward(items) computes mean gradients, never updates weights.
@@ -74,11 +97,12 @@ class AdaptiveBatch:
                 peak=torch.cuda.max_memory_allocated(self.device)
                 self.peak_bytes=max(self.peak_bytes,peak)
                 free,total=torch.cuda.mem_get_info(self.device)
-                if n==self.size and peak<total*.60 and free>total*.20:
+                cached=max(0,torch.cuda.memory_reserved(self.device)-torch.cuda.memory_allocated(self.device))
+                if n==self.size and peak<total*.60 and free+cached>total*.20:
                     self.successes+=1
                     if self.successes>=4:
                         self.size=min(self.cap,self.size*2);self.successes=0
-                else:self.successes=0
+                elif n==self.size:self.successes=0
         return results
 
 def observed_batch_key(ex):
@@ -98,5 +122,7 @@ def order_real_blocks(schedule,count,block=4):
 
 def move(x,device):
     if torch.device(device).type=='cuda' and x.device.type=='cpu':
-        return x.pin_memory().to(device,non_blocking=True)
+        try:pinned=x if x.is_pinned() else x.pin_memory()
+        except RuntimeError:return x.to(device)
+        return pinned.to(device,non_blocking=True)
     return x.to(device)
