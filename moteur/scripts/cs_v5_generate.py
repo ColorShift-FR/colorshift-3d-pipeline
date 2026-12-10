@@ -27,7 +27,8 @@ def pair():
 def load_model(folder,ds,stage,device):
     c=torch.load(folder/('mesh9.pt' if stage=='mesh' else stage+'.pt'),map_location='cpu',weights_only=True)
     if c.get('version')!=VERSION or c.get('dataset')!=ds or c.get('stage')!=stage or c.get('origin')!='COLORSHIFT_RANDOM_INIT':raise ValueError('Incompatible V5 weights')
-    model=PhotoV5() if stage=='photo' else MeshV3(view_count=9)
+    expert=any(k.startswith('expert.') for k in c['weights'])
+    model=PhotoV5(expert=expert) if stage=='photo' else MeshV3(view_count=9,expert=expert)
     if stage=='photo':model.load_compatible(c['weights'])
     else:model.load_state_dict(c['weights'])
     return model.eval().to(device)
