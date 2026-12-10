@@ -57,6 +57,20 @@ def target_quality(pred,target):
     ratio=float(energy(p,common)/energy(t,common).clamp_min(.005))
     return dict(iou=iou,rgb_error=error,texture_ratio=ratio)
 
+def labelled_angle_loss(correct,wrong,target):
+    # A distant output must not reproduce the observed labelled view as well
+    # as its correct camera. Contrast uses the actual target, not arbitrary
+    # colour or noise differences between generated images.
+    t=resize(target,64)
+    good=(resize(correct,64)-t).abs().mean()
+    bad=(resize(wrong,64)-t).abs().mean()
+    return F.relu(.025+good-bad)
+
+@torch.no_grad()
+def labelled_angle_accuracy(correct,wrong,target):
+    t=resize(target,64)
+    return float((resize(wrong,64)-t).abs().mean()-(resize(correct,64)-t).abs().mean())>=.015
+
 def angle_loss(pred,target):
     # Compare differences between actual calibrated targets; not arbitrary diversity.
     p=resize(pred,64);t=resize(target,64)
