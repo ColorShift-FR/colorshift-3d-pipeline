@@ -372,6 +372,14 @@ def main():
             compact=not any(k.startswith('expert.') for k in old.get('weights',{}));del old
             if compact:
                 dest.parent.mkdir(parents=True,exist_ok=True);tmp=dest.with_suffix('.tmp');shutil.copyfile(source,tmp);tmp.replace(dest)
+    # Preserve the last V14 Photo state before adding the detail retrieval branch.
+    for name in ('working.pt','photo.pt'):
+        source=WEIGHTS/name;dest=WEIGHTS/'pre-v15'/name
+        if source.is_file() and not dest.exists():
+            info=torch.load(source,map_location='cpu',weights_only=True)
+            old=not any(k.startswith('appearance_transfer.') for k in info.get('weights',{}));del info
+            if old:
+                dest.parent.mkdir(parents=True,exist_ok=True);tmp=dest.with_suffix('.tmp');shutil.copyfile(source,tmp);tmp.replace(dest)
     model,cycle=load_photo(WEIGHTS/'working.pt',ds,device,resume_state=resume_state,expert=True)
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4);run=0
     teacher_updates=resume_state.pop('teacher_updates',0)
@@ -411,7 +419,7 @@ def main():
             print(f'Angles reels annotes : {labelled_train} TRAIN / {labelled_val} VALIDATION.',flush=True)
             cycle+=1;run+=1;rng=random.Random(731+cycle)
             hidden=exercises(rows,'train',731+cycle,20,False)
-            visible=self_exercises(rows,'train',901+cycle,32,rotate=True)
+            visible=self_exercises(rows,'train',901+cycle,32,rotate=True,review_root=ROOT/'local'/'mobile'/'reviews')
             oriented=self_exercises([r for r in rows if valid_index(training_label(r))],'train',1101+cycle,24)
             # Oriented pool is separate from the broad rotating appearance pool.
             # Reserve a separate pool for real supervised angle targets.
