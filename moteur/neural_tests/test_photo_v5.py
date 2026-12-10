@@ -339,3 +339,20 @@ class PhotoV5Tests(unittest.TestCase):
         rgba=mask.float().expand(-1,4,-1,-1)*2-1
         self.assertFalse(view_quality9(rgba)['passed'])
         self.assertAlmostEqual(view_quality9(rgba)['connected_min'],1/3)
+    def test_coarse_volume_cannot_permanently_erase_pixels(self):
+        from unittest.mock import patch
+        from photo.views9 import cameras9
+        torch.set_num_threads(2)
+        m=PhotoV5().eval()
+        r=torch.rand(1,1,3,128,128)
+        p=pose_features(None,True)[None,None]
+        c=cameras9('cpu')[:1][None]
+        with torch.no_grad():
+            state=m.encode(r,p)
+            # Zero projected occupancy, but strong photographic alpha evidence.
+            projected=torch.zeros(1,64,32,32)
+            coverage=torch.zeros(1,1,1,32,32)
+            raw=torch.full((1,4,128,128),8.)
+            with patch.object(m.geometry,'project',return_value=(projected,coverage)),patch.object(m,'decode_pixels',return_value=raw):
+                out=m.decode(state,c,resolution=128)
+            self.assertGreater(float(((out[:,:,3]+1)/2).min()),.9)
