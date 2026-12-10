@@ -166,3 +166,13 @@ class MobileTests(unittest.TestCase):
         self.assertIsNone(result['metrics']['real_angle_accuracy'])
         self.assertEqual(result['metrics']['passed_fraction'],0.)
         self.assertEqual(result['metrics']['hr_val_groups'],2)
+    def test_parallel_collection_status_isolated_to_current_worker(self):
+        atomic_json(self.local/'worker.json',{'run_id':'active-token','pid':123})
+        path=self.local/'v4-auto'/'parallel-collection.json'
+        atomic_json(path,{'run_id':'old-token','status':'COLLECTING','done':3})
+        self.assertEqual(self.store.status()['collection'],{})
+        atomic_json(path,{'run_id':'active-token','status':'COLLECTING','done':4,'total':24,'accepted':2,'updated':123})
+        self.assertEqual(self.store.status()['collection']['done'],4)
+        self.assertNotIn('run_id',self.store.status()['collection'])
+        (self.local/'worker.json').unlink()
+        self.assertEqual(self.store.status()['collection'],{})
