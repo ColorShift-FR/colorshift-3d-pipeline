@@ -141,7 +141,13 @@ function Require-Clean([string]$Git) {
     $changes=& $Git status --porcelain
     if($LASTEXITCODE -ne 0 -or $changes){throw 'Modifications locales Git detectees. Sauvegarder manuellement avant synchronisation.'}
 }
+$OperationGuard=$null
 try {
+    # Serialize local and mobile launch/update; stop is deliberately exempt.
+    if($Action -ne 'stop' -and !($Action -eq 'install' -and $env:CS_NESTED_INSTALL -eq '1')){
+        New-Item -ItemType Directory -Force -Path $Local | Out-Null
+        try{$OperationGuard=[IO.File]::Open((Join-Path $Local 'operation.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}catch{throw 'Une autre operation ColorShift est active. Aucun changement.'}
+    }
     . (Join-Path $Root 'scripts\layout.ps1')
     Initialize-CSLayout $Root
     New-Item -ItemType Directory -Force -Path $Local | Out-Null
@@ -189,8 +195,10 @@ try {
         {$_ -in @('start','test','train','adddata','downloadrefs','registerrefs','prepare3d')} {
             Require-Idle
             if(!(Test-Path -LiteralPath $Py) -or !(Test-Path -LiteralPath $DependencyStamp) -or (Get-Content -LiteralPath $DependencyStamp -Raw) -ne (Dependency-Hash)){
+                if($env:CS_MOBILE_NONINTERACTIVE -eq '1'){throw 'Dependances a installer sur le PC avant le demarrage distant.'}
                 Write-Host 'Installation initiale ou dependances modifiees.'
-                Invoke-Checked 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $Root 'scripts\windows.ps1'),'-Action','install')
+                $env:CS_NESTED_INSTALL='1'
+                try{Invoke-Checked 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $Root 'scripts\windows.ps1'),'-Action','install')}finally{Remove-Item Env:CS_NESTED_INSTALL -ErrorAction SilentlyContinue}
             }
             Configure-Environment
             Flush-Incidents
@@ -269,4 +277,6 @@ try {
     Write-Host ("ERREUR: "+$_.Exception.Message) -ForegroundColor Red
     if($Action -ne 'stop'){try{Report-Failure $IncidentStage 'DEPENDENCY_FAILED'}catch{Write-Host 'Incident non transmis; consulter les logs locaux.'}}
     exit 1
+} finally {
+    if($OperationGuard){$OperationGuard.Dispose()}
 }
