@@ -15,12 +15,16 @@ class ExpertTokens(nn.Module):
         self.out_proj=nn.Linear(width,input_dim)
         nn.init.zeros_(self.out_proj.weight);nn.init.zeros_(self.out_proj.bias)
     def forward(self,tokens):
-        x=self.in_proj(tokens)+self.position[:,:tokens.shape[1]]
-        for layer in self.blocks:
-            if self.training and torch.is_grad_enabled():
-                x=checkpoint(layer,x,use_reentrant=False)
-            else:x=layer(x)
-        return self.out_proj(self.norm(x))
+        # Mixed precision only in the new attention branch. Keep geometry and
+        # pixel losses at their established precision.
+        use_bf16=tokens.is_cuda and self.training and torch.cuda.is_bf16_supported()
+        with torch.autocast(device_type=tokens.device.type,dtype=torch.bfloat16,enabled=use_bf16):
+            x=self.in_proj(tokens)+self.position[:,:tokens.shape[1]]
+            for layer in self.blocks:
+                if self.training and torch.is_grad_enabled():x=checkpoint(layer,x,use_reentrant=False)
+                else:x=layer(x)
+            out=self.out_proj(self.norm(x))
+        return out.to(tokens.dtype)
 
 class PhotoExpert(nn.Module):
     def __init__(self):
