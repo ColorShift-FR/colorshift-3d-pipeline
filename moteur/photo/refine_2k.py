@@ -27,12 +27,13 @@ def cascade(model,x,pose,level,start=0):
     return x
 
 def detail_loss(pred,t):
+    from photo.losses_v5 import detail_fidelity
     fg=(t[:,3:4]+1)/2
     loss=F.l1_loss(pred,t)+((pred[:,:3]-t[:,:3]).abs()*fg).mean()
     for d in (-1,-2):
         dp,dt=torch.diff(pred,dim=d),torch.diff(t,dim=d)
         loss=loss+.5*F.l1_loss(dp,dt)+.25*F.l1_loss(dp.abs(),dt.abs())
-    return loss
+    return loss+.5*detail_fidelity(pred,t)
 
 def patch_loss(model,base,pose,target,rng,baseline=False,last_only=False,joint=False,patches=1,full_512=False):
     """One native target patch per eligible level, with matching lower-res context."""
@@ -48,6 +49,14 @@ def patch_loss(model,base,pose,target,rng,baseline=False,last_only=False,joint=F
     alpha=F.interpolate(target[None,3:4],size=(base_size,base_size),mode='area')[0,0]
     points=torch.nonzero(alpha>.5)
     if not len(points):return base.new_zeros(()),0
+    # Half of native patch choices favor actual visible details, rather than
+    # repeatedly selecting smooth paint. Candidate and baseline use the same RNG.
+    rgb=F.interpolate(target[None,:3],size=(base_size,base_size),mode='area')[0]
+    energy=torch.zeros_like(alpha)
+    energy[:,1:]+=(rgb[:,:,1:]-rgb[:,:,:-1]).abs().mean(0)
+    energy[1:,:]+=(rgb[:,1:,:]-rgb[:,:-1,:]).abs().mean(0)
+    values=energy[points[:,0],points[:,1]]
+    rich=points[values>=values.median()]
     for level,size in enumerate(LEVELS,1):
         if native<size:break
         if level==1 and (full_512 or start==1):
@@ -57,7 +66,8 @@ def patch_loss(model,base,pose,target,rng,baseline=False,last_only=False,joint=F
             continue
         level_losses=[]
         for _ in range(patches):
-            cy,cx=points[rng.randrange(len(points))].tolist()
+            pool=rich if len(rich) and rng.random()<.5 else points
+            cy,cx=pool[rng.randrange(len(pool))].tolist()
             width=48*(base_size//256);half=width//2
             y=max(0,min(base_size-width,cy-half));x=max(0,min(base_size-width,cx-half))
             scale=2**(level-start);halo=16*(base_size//256)
