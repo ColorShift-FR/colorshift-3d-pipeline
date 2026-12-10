@@ -109,3 +109,25 @@ def view_quality(views):
     detail_min=float(per_view.min())
     return {'passed':framing and diversity>=.05 and angle_fraction>=.8 and detail>=.015 and detail_min>=.008,
             'diversity':diversity,'angle_fraction':angle_fraction,'detail':detail,'detail_min':detail_min,'framing':framing}
+
+@torch.no_grad()
+def view_quality9(views):
+    # All eight horizontal cameras and the independently predicted top.
+    if views.ndim!=4 or views.shape[:2]!=(9,4) or not torch.isfinite(views).all():
+        return dict(passed=False,diversity=0.,detail=0.,framing=False,angle_fraction=0.)
+    v=resize(views,128);rgb,a=rgb_alpha(v);rgb=rgb.clamp(0,1);mask=a>.5
+    area=mask.float().mean((1,2,3))
+    framing=bool(((area>.035)&(area<.85)).all() and not (mask[:,:,0,:].any() or mask[:,:,-1,:].any() or mask[:,:,:,0].any() or mask[:,:,:,-1].any()))
+    # Adjacent views matter too. Do not demand a difference between the
+    # mirrored left/right side silhouettes after flipping.
+    pairs=[(i,(i+1)%8) for i in range(8)]+[(0,4),(1,3),(5,7),(0,8),(2,8),(4,8),(6,8)]
+    distance=torch.stack([(v[i]-v[j]).abs().mean() for i,j in pairs])
+    lum=rgb.mean(1,keepdim=True)*a
+    lum=(lum-lum.mean((-1,-2),keepdim=True))/lum.std((-1,-2),keepdim=True).clamp_min(.03)
+    shape=torch.stack([.5*(a[i]-a[j]).abs().mean()+.1*(lum[i]-lum[j]).abs().mean() for i,j in pairs])
+    ok=(distance>=.025)&(shape>=.02)
+    dx,dy=gradients(rgb);mx=mask[:,:,:,1:]&mask[:,:,:,:-1];my=mask[:,:,1:,:]&mask[:,:,:-1,:]
+    per=((dx.abs()*mx).sum((1,2,3))+(dy.abs()*my).sum((1,2,3)))/(3*(mx.sum((1,2,3))+my.sum((1,2,3))).clamp_min(1))
+    fraction=float(ok.float().mean());detail=float(per.mean());minimum=float(per.min());diversity=float(distance.mean())
+    return dict(passed=framing and bool(ok[-4:].all()) and fraction>=.8 and diversity>=.04 and detail>=.015 and minimum>=.008,
+                diversity=diversity,detail=detail,detail_min=minimum,angle_fraction=fraction,framing=framing)
