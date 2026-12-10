@@ -1,12 +1,13 @@
 """Private local mobile workshop. Expose only via a private HTTPS Tailscale Serve.
 No shell execution, uploads, public binding or access to arbitrary paths.
 """
-import argparse, hashlib, hmac, io, json, os, re, secrets, time
+import argparse, base64, hashlib, hmac, io, json, os, re, secrets, time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from http.cookies import SimpleCookie
+from http.cookies import SimpleCookie, CookieError
+from html.parser import HTMLParser
 from urllib.parse import urlsplit, parse_qs
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageDraw
 
 ENGINE=Path(__file__).resolve().parents[1]
 LOCAL=ENGINE.parent/'local'
@@ -34,6 +35,30 @@ def safe_file(root,name):
     return p if p.is_relative_to(root.resolve()) and p.is_file() else None
 
 def digest(data):return hashlib.sha256(data).hexdigest()
+
+class GalleryParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.fig=False;self.caption=False;self.src='';self.label='';self.views=[]
+    def handle_starttag(self,tag,attrs):
+        if tag=='figure':self.fig=True;self.src='';self.label=''
+        if self.fig and tag=='img':self.src=dict(attrs).get('src','')
+        if self.fig and tag=='figcaption':self.caption=True
+    def handle_data(self,data):
+        if self.caption:self.label+=data
+    def handle_endtag(self,tag):
+        if tag=='figcaption':self.caption=False
+        if tag=='figure':
+            m=re.match(r'^(0[1-9]|1[0-9]|20)\s*·\s*az ',self.label)
+            if self.fig and m and self.src.startswith('data:image/png;base64,'):
+                self.views.append(dict(view=int(m[1]),label=self.label,image=self.src))
+            self.fig=False;self.caption=False
+
+def app_icon():
+    im=Image.new('RGB',(180,180),'#111827')
+    d=ImageDraw.Draw(im);d.arc((35,35,145,145),45,315,fill='#77a6ff',width=18)
+    d.polygon([(100,52),(149,52),(136,75),(92,75),(82,89),(122,89),(107,113),(58,113),(74,89)],fill='white')
+    out=io.BytesIO();im.save(out,format='PNG');return out.getvalue()
 
 class Store:
     def __init__(self,local=LOCAL):
@@ -86,12 +111,28 @@ class Store:
     def preview_id(self):
         p=safe_file(self.preview,'index.html')
         return digest(p.read_bytes()) if p else None
+    def gallery(self):
+        p=safe_file(self.preview,'index.html')
+        if not p:return {'preview_id':None,'views':[]}
+        raw=p.read_bytes()
+        if len(raw)>32*1024*1024:raise ValueError('Aperçu trop volumineux')
+        parser=GalleryParser();parser.feed(raw.decode('utf-8'))
+        views=sorted(parser.views,key=lambda v:v['view'])
+        if [v['view'] for v in views]!=list(range(1,21)):views=[]
+        return {'preview_id':digest(raw),'views':views}
     def report(self,view,reason,preview_id):
         if type(view) is not int or not 1<=view<=20 or reason not in VIEW_REASONS:raise ValueError('Signalement invalide')
-        if not isinstance(preview_id,str) or not HEX.fullmatch(preview_id) or self.preview_id()!=preview_id:
+        gallery=self.gallery()
+        if not isinstance(preview_id,str) or not HEX.fullmatch(preview_id) or gallery['preview_id']!=preview_id or not gallery['views']:
             raise ValueError('Aperçu actualisé : rechargez avant de signaler')
-        ident=secrets.token_hex(16)
-        atomic_json(self.feedback/(ident+'.json'),dict(preview_id=preview_id,view=view,reason=reason,updated=time.time()))
+        ident=secrets.token_hex(16);item=gallery['views'][view-1]
+        image=base64.b64decode(item['image'].split(',',1)[1],validate=True)
+        self.feedback.mkdir(parents=True,exist_ok=True)
+        filename=ident+'.png';tmp=self.feedback/(ident+'.tmp')
+        try:
+            tmp.write_bytes(image);os.replace(tmp,self.feedback/filename)
+            atomic_json(self.feedback/(ident+'.json'),dict(preview_id=preview_id,view=view,label=item['label'],reason=reason,updated=time.time(),image=filename))
+        finally:tmp.unlink(missing_ok=True)
         return {'saved':True}
     def pause_requested(self):
         return bool(read_json(self.local/'mobile'/'control.json',{}).get('pause_requested',False))
@@ -127,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             jar=SimpleCookie(self.headers.get('Cookie',''))
             return hmac.compare_digest(jar['cs_session'].value,self.server.session)
-        except (KeyError,ValueError):return False
+        except (KeyError,ValueError,CookieError):return False
     def send_data(self,status,data,mime='application/json; charset=utf-8',cookie=None,preview=False):
         if not isinstance(data,bytes):data=json.dumps(data,ensure_ascii=False,allow_nan=False).encode()
         self.send_response(status)
@@ -147,12 +188,14 @@ class Handler(BaseHTTPRequestHandler):
             url=urlsplit(self.path);path=url.path
             static={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/manifest.webmanifest':'manifest.webmanifest','/icon.svg':'icon.svg'}
             types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.webmanifest':'application/manifest+json','.svg':'image/svg+xml'}
+            if path=='/apple-touch-icon.png':return self.send_data(200,app_icon(),'image/png')
             if path in static:
                 p=ASSETS/static[path]
                 return self.send_data(200,p.read_bytes(),types[p.suffix])
             if not self.authenticated():return self.error(401,'Connexion requise')
             store=self.server.store
             if path=='/api/status':return self.send_data(200,store.status())
+            if path=='/api/gallery':return self.send_data(200,store.gallery())
             if path=='/api/references':
                 q=parse_qs(url.query);offset=max(0,min(100000,int(q.get('offset',['0'])[0])))
                 mode=q.get('mode',['pending'])[0]
