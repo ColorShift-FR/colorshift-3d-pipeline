@@ -172,3 +172,39 @@ def calibrated_geometry_loss(pred,target):
             swapped=((p[i]-t[j]).abs().mean()+(p[j]-t[i]).abs().mean())/2
             rank.append(F.relu(.5*(t[i]-t[j]).abs().mean()+direct-swapped))
     return 2*mask+4*profiles+(torch.stack(changes).mean()+2*torch.stack(rank).mean() if changes else 0.)
+
+
+def detail_fidelity(pred,target):
+    """Match real interior edges, local contrast and fine structure, not noise.
+    Normalize by actual target edge energy to avoid background-dominated loss.
+    Target must represent the same observed pixels or an explicitly aligned view.
+    """
+    if pred.shape[-2:]!=target.shape[-2:]:
+        pred=F.interpolate(pred,size=target.shape[-2:],mode='bilinear',align_corners=False)
+    p,pa=rgb_alpha(pred);t,ta=rgb_alpha(target)
+    p,t=p.clamp(0,1),t.clamp(0,1)
+    interior=(ta>.85).float()
+    # Do not let a transparent prediction escape detail supervision.
+    p=p*pa+.5*(1-pa);t=t*ta+.5*(1-ta)
+    terms=[]
+    for scale in (1,2,4):
+        pp,tt,mm=p,t,interior
+        if scale>1:pp,tt,mm=(F.avg_pool2d(v,scale) for v in (pp,tt,mm))
+        mm=(mm>.95).float()
+        for dp,dt,w in zip(gradients(pp),gradients(tt),(mm[:,:,:,1:]*mm[:,:,:,:-1],mm[:,:,1:,:]*mm[:,:,:-1,:])):
+            weight=w*(1+4*dt.abs().mean(1,keepdim=True).clamp(0,.5))
+            denom=(dt.abs()*weight).sum().detach()+.025*3*weight.sum()+1e-6
+            terms.append((((dp-dt).abs()+.5*(dp.abs()-dt.abs()).abs())*weight).sum()/denom)
+        # Compare band-pass responses (both sign and magnitude). Blurred
+        # regions and hallucinated noise are penalized against the actual target.
+        hp=pp-F.avg_pool2d(pp,5,1,2,count_include_pad=False)
+        ht=tt-F.avg_pool2d(tt,5,1,2,count_include_pad=False)
+        mask=(F.avg_pool2d(mm,5,1,2,count_include_pad=False)>.99).float()
+        denom=(ht.abs()*mask).sum().detach()+.015*3*mask.sum()+1e-6
+        terms.append(((hp-ht).abs()*mask).sum()/denom)
+    return torch.stack(terms).mean()
+
+@torch.no_grad()
+def observed_detail_score(pred,target):
+    """Error on held-out, exactly paired observed photographs; lower is better."""
+    return float(detail_fidelity(pred,target))
