@@ -85,7 +85,7 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
         observed=model.reconstruct_observed(reference(low_target)[None])
         loss=appearance(observed,low_target[None])
         if perceptual is not None:
-            lp,sim=perceptual(observed,low_target[None]);loss=loss+.25*lp+.2*(1-sim)
+            lp,sim=perceptual(F.interpolate(observed,size=low_target.shape[-2:],mode='bilinear',align_corners=False),low_target[None]);loss=loss+.25*lp+.2*(1-sim)
         return loss,refs,poses,target,{'hr_level':0,'unposed':True}
     if known:j=nearest9(LABEL_VIEWS[label])
     else:
