@@ -22,4 +22,6 @@ jobs:
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: pip install numpy Pillow scikit-image opencv-python-headless
       - run: python scripts/train_colorshift.py --smoke
+      - run: python -m compileall -q mobile
+      - run: node --check mobile/app.js
       - run: python -m unittest discover -s neural_tests -v
