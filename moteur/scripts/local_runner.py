@@ -35,7 +35,7 @@ def main():
             env['CS_TRAINING_SYNC']='1'
             env['CS_WORKER_RUN_ID']=run_id
             env['CS_WORKER_PID']=str(os.getpid())
-            dashboard(force=True,reset=True,enabled=True,status='RUNNING',phase='STARTUP',stage='both',accepted=0,rejected=0)
+            dashboard(force=True,reset=True,enabled=True,sync=False,status='RUNNING',phase='STARTUP',stage='both',accepted=0,rejected=0)
         if a.mode=='test':
             env['CS_SMOKE_DIR']=str(out)
             cmd=[sys.executable,'-u','scripts/smoke_blender.py']
