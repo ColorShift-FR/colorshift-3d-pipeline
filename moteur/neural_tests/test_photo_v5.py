@@ -127,3 +127,11 @@ class PhotoV5Tests(unittest.TestCase):
             self.assertTrue(all(r in sedan for r in refs))
         self.assertEqual(coherent_groups(highroof+other_paint+other_style),set())
         self.assertEqual(coherent_groups(rows),{'a/b/v1'})
+    def test_collection_backoff_independent_of_training_pause(self):
+        from cs_v5_train import collection_retry_delay
+        self.assertEqual(collection_retry_delay('COLLECTING',{},100),0)
+        self.assertEqual(collection_retry_delay('TIME_BUDGET',{},100),0)
+        self.assertEqual(collection_retry_delay('OFFLINE',{},100),600)
+        self.assertEqual(collection_retry_delay('COLLECTION_ERROR',{},100),600)
+        self.assertEqual(collection_retry_delay('RATE_LIMITED',{'retry_after':1900},100),1801)
+        self.assertEqual(collection_retry_delay('CACHE_FULL',{},100),1800)
