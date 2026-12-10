@@ -72,8 +72,9 @@ def run():
         try:sys.stdin.buffer.read(1)
         finally:stop.set()
     threading.Thread(target=monitor,daemon=True).start()
-    def status(phase,count=0):
-        save(CACHE/'status.json',dict(phase=phase,cached=count,updated=time.time(),dino=DINO,depth=DEPTH))
+    count=0
+    def status(phase,count=None):
+        save(CACHE/'status.json',dict(phase=phase,cached=count if count is not None else len(list(CACHE.glob('*.npz'))),updated=time.time(),run_id=os.environ.get('CS_WORKER_RUN_ID',''),dino=DINO,depth=DEPTH))
     def paused():
         try:return json.loads((ROOT/'local'/'mobile'/'control.json').read_text(encoding='utf-8')).get('pause_requested') is True
         except (OSError,ValueError,AttributeError):return False
@@ -96,6 +97,9 @@ def run():
             for row in pending[:16]:
                 if stop.is_set() or paused():break
                 try:
+                    import hashlib
+                    with open(row['target'],'rb') as file:
+                        if hashlib.file_digest(file,'sha256').hexdigest()!=row['weak_mask_sha256']:continue
                     with Image.open(row['target']) as source:
                         rgba=source.convert('RGBA');bg=Image.new('RGBA',rgba.size,(127,127,127,255));bg.alpha_composite(rgba)
                         rgb=bg.convert('RGB').resize((224,224),Image.Resampling.LANCZOS)
@@ -109,11 +113,14 @@ def run():
                         d=(d-d.min())/(d.max()-d.min()).clamp_min(1e-6)
                     a,b=f.numpy().astype(np.float16),d.numpy().astype(np.float16)
                     if not np.isfinite(a).all() or not np.isfinite(b).all():raise ValueError('Nonfinite teacher target')
+                    with open(row['target'],'rb') as file:
+                        if hashlib.file_digest(file,'sha256').hexdigest()!=row['weak_mask_sha256']:continue
                     p=target_path(row);tmp=p.with_suffix('.tmp')
                     with tmp.open('wb') as out:np.savez_compressed(out,features=a,depth=b)
                     tmp.replace(p);count+=1;status('ANALYSING',count)
                 except (OSError,ValueError,RuntimeError) as exc:print('Reference professeur ignoree : '+type(exc).__name__,flush=True)
             stop.wait(1)
+        status('STOPPED',count)
     except Exception as exc:
         status('UNAVAILABLE')
         print('Professeurs V13 indisponibles : '+type(exc).__name__+' ; apprentissage sans professeur continue.',flush=True)
