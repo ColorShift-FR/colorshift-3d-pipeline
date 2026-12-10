@@ -235,6 +235,9 @@ class Store:
     def status(self):
         s=read_json(self.local/'training-dashboard.json',{})
         report=read_json(self.local/'v6-2k-weights'/'report.json',{})
+        calibration=read_json(self.local/'v6-2k-weights'/'mesh-calibrated-report.json',{})
+        if not isinstance(calibration,dict):calibration={}
+        calibration={k:calibration[k] for k in ('steps','cycle','validation_iou','validation_count') if k in calibration}
         # Only named aggregate fields; never expose local paths, raw logs or secrets.
         d=s.get('data',{});m=report.get('metrics',{})
         worker=read_json(self.local/'worker.json',{})
@@ -249,7 +252,7 @@ class Store:
         metrics=('metrics_version','heldout_loss','diversity','detail','texture_ratio','iou','rgb_error',
                  'pose_accuracy','hr_2k_steps','hr_val_count','hr_loss','hr_baseline','lpips','dino','passed_fraction','real_angle_count','real_angle_groups','real_angle_accuracy','gallery_iou','top_iou','gallery_order',
                  'pose_count','heldout_groups','heldout_count','hr_val_groups','joint_hr_2k_steps','parameters','intact_gallery_fraction')
-        return dict(collection=acquisition,data={k:d[k] for k in keys if k in d},metrics={k:m[k] for k in metrics if k in m},
+        return dict(mesh_calibration=calibration,collection=acquisition,data={k:d[k] for k in keys if k in d},metrics={k:m[k] for k in metrics if k in m},
                     updated=s.get('updated'),age=max(0,int(time.time()-(self.local/'training-dashboard.json').stat().st_mtime)) if (self.local/'training-dashboard.json').is_file() else None,
                     report_cycle=report.get('cycle'),candidate_photo_ready=report.get('candidate_photo_ready'),
                     photo_ready=bool(report.get('photo_ready')),preview_id=self.preview_id(),pause_requested=self.pause_requested(),
