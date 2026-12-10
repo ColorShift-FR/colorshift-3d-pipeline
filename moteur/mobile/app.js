@@ -232,8 +232,8 @@ function pilotCard(r,options,i){
         const fig=node('figure'),im=node('img');im.loading='lazy';im.alt=label+' de '+r.group;im.src='/api/thumb/'+encodeURIComponent(r.id)+query;fig.append(im,node('figcaption',label));pair.append(fig)
     }
     const names=Object.fromEntries(options.map(o=>[o.index,o.label]));
-    const decisions={accepted:'Accepter',rejected:'Refuser',pending:'À contrôler'};
-    const why={complete:'Véhicule complet et qualité jugée suffisante',incomplete:'Véhicule potentiellement coupé',multiple_vehicles:'Véhicules superposés ou gênants',detail_or_interior:'Détail ou intérieur',blurry_or_obscured:'Flou ou obstruction',not_real_photo:'Photo réelle incertaine',uncertain_quality:'Qualité incertaine',reference_changed:'Référence modifiée'};
+    const decisions={accepted:'Accepter',rejected:'Refuser',pending:'À contrôler',waiting:'Analyse en attente'};
+    const why={not_analysed:'Aucun avis IA pour le moment',complete:'Véhicule complet et qualité jugée suffisante',incomplete:'Véhicule potentiellement coupé',multiple_vehicles:'Véhicules superposés ou gênants',detail_or_interior:'Détail ou intérieur',blurry_or_obscured:'Flou ou obstruction',not_real_photo:'Photo réelle incertaine',uncertain_quality:'Qualité incertaine',reference_changed:'Référence modifiée'};
     c.append(pair,node('h3','Proposition IA : '+(decisions[r.decision]||'Inconnue')),node('p',why[r.reason]||r.reason,'muted'));
     c.append(node('p','Angle : '+(names[r.angle]||'Incertain'),r.angle==null?'muted':''));
     if(r.angle==null&&r.decision!=='rejected'&&r.candidate_angle!=null)c.append(node('p','Meilleure hypothèse non retenue : '+names[r.candidate_angle],'muted'));
@@ -249,7 +249,7 @@ async function refs(){
         const r=await request('/api/reference-pilot');pilotPending=['NOT_STARTED','SCANNING','IMPORTING','DOWNLOADING','LOADING','ANALYSING'].includes(r.phase);
         const phase={NOT_STARTED:'À lancer avec le moteur',SCANNING:'Lecture du corpus',IMPORTING:'Initialisation des bibliothèques',DOWNLOADING:'Téléchargement des fichiers du professeur',LOADING:'Chargement du professeur en mémoire',ANALYSING:'Analyse en cours',READY:'Test terminé · aucune décision appliquée',PAUSED:'Interrompu · reprise au prochain démarrage',NO_REFERENCES:'Aucune référence admissible',ERROR:'Test indisponible'};
         $('ref-count').textContent=(phase[r.phase]||r.phase)+' · '+r.items.length+' / '+(r.total||15)+' photos'+(r.phase==='DOWNLOADING'?' · fichiers '+r.files_done+' / 7 · '+r.current_file:'')+(r.error?' · '+r.error:'');
-        $('ref-list').replaceChildren(node('p','Test de 15 références maximum. Les décisions et angles proposés sont des estimations. Rien ne sera appliqué à l’apprentissage sans accord.','muted'),...r.items.map((item,i)=>pilotCard(item,r.angle_options,i)));
+        $('ref-list').replaceChildren(node('p','Test de 15 références maximum. Les décisions et angles proposés sont des estimations. Rien ne sera appliqué à l’apprentissage sans accord.','muted'),...[...r.items,...(r.waiting||[])].map((item,i)=>pilotCard(item,r.angle_options,i)));
         return
     }
     const r=await request('/api/reference-groups?offset='+offset+'&mode='+encodeURIComponent(mode));
