@@ -34,3 +34,32 @@ def angle(row):
 def distant_indices(index,min_az=90):
     a,e=VIEWS[index]
     return [i for i,(b,f) in enumerate(VIEWS) if min((a-b)%360,(b-a)%360)>=min_az and abs(e-f)<=20]
+
+
+def weak_angle(row):
+    """Conservative title hint for training only, never a validation label.
+    Return the original label index, or None when viewpoint/side is ambiguous.
+    """
+    import unicodedata
+    raw=str(row.get('title') or '')
+    text=unicodedata.normalize('NFKD',raw.casefold())
+    text=' '.join(re.findall(r'[a-z0-9]+',''.join(c for c in text if not unicodedata.combining(c))))
+    rules=(
+        (14,r'\b(left side view|left profile view|profil gauche|linke seitenansicht)\b'),
+        (15,r'\b(right side view|right profile view|profil droit|rechte seitenansicht)\b'),
+        (16,r'\b(front left three quarter|front left 3 4|trois quarts avant gauche|3 4 avant gauche)\b'),
+        (19,r'\b(front right three quarter|front right 3 4|trois quarts avant droit|3 4 avant droit)\b'),
+        (17,r'\b(rear left three quarter|rear left 3 4|trois quarts arriere gauche|3 4 arriere gauche)\b'),
+        (18,r'\b(rear right three quarter|rear right 3 4|trois quarts arriere droit|3 4 arriere droit)\b'),
+        (0,r'\b(front view|vue de face|vue avant|frontansicht|vorderansicht)\b'),
+        (3,r'\b(rear view|back view|vue arriere|heckansicht|ruckansicht)\b'),
+    )
+    matches=[i for i,pattern in rules if re.search(pattern,text)]
+    if len(matches)!=1:return None
+    i=matches[0]
+    if i in (0,3) and re.search(r'\b(three quarter|3 4|trois quarts|schrag|left|right|gauche|droit)\b',text):return None
+    return i
+
+def training_label(row):
+    i=row.get('angle_index')
+    return i if valid_index(i) else weak_angle(row)
