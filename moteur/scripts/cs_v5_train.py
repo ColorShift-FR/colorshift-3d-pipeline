@@ -152,17 +152,27 @@ def preview(model,mesh,ex,manifest,row,device,status):
                 hr_example=render_2k(model,base,pose)
         publish_preview(model,mesh,refs,poses,name,status,meta,view_fn=all_views,heldout=target,photo_gate=view_quality,hr_example=hr_example)
     except Exception as e:print('Apercu V5 indisponible : '+type(e).__name__,flush=True)
+def mobile_stop_requested():
+    import json,os
+    token=os.environ.get('CS_WORKER_RUN_ID')
+    if not token:return False
+    try:
+        d=json.loads((ROOT/'local'/'mobile'/'stop.json').read_text(encoding='utf-8'))
+        return d.get('run_id')==token and str(d.get('pid'))==os.environ.get('CS_WORKER_PID')
+    except (OSError,ValueError,AttributeError):return False
+
 def wait_for_mobile_resume():
     # A pause takes effect only at a cycle boundary, after saved weights.
     import json
     flag=ROOT/'local'/'mobile'/'control.json'
     announced=False
     while True:
+        if mobile_stop_requested():return False
         try:paused=json.loads(flag.read_text(encoding='utf-8')).get('pause_requested') is True
         except (OSError,ValueError,AttributeError):paused=False
         if not paused:
             if announced:dashboard(force=True,status='RUNNING',phase='CYCLE_DONE')
-            return
+            return True
         if not announced:
             print('ColorShift Mobile : pause au point de sauvegarde. Reprendre depuis le mobile.',flush=True)
             announced=True
@@ -172,6 +182,7 @@ def wait_for_mobile_resume():
 def main():
     p=argparse.ArgumentParser();p.add_argument('--cycles',type=int,default=0);p.add_argument('--budget',type=int,default=8);p.add_argument('--pause',type=int,default=120);a=p.parse_args()
     if a.cycles<0 or not 1<=a.budget<=12 or a.pause<30:raise ValueError('Invalid limits')
+    if mobile_stop_requested():return 130
     if not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
     WEIGHTS.mkdir(parents=True,exist_ok=True);device='cuda';torch.manual_seed(42)
     perceptual=load_perceptual(device)
@@ -181,7 +192,9 @@ def main():
     model,cycle=load_photo(WEIGHTS/'working.pt',ds,device)
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4);run=0
     while not a.cycles or run<a.cycles:
-        wait_for_mobile_resume()
+        if not wait_for_mobile_resume():
+            print('ColorShift Mobile : arrêt demandé, poids sauvegardés conservés.',flush=True)
+            return 130
         if shutil.disk_usage(WEIGHTS).free<MIN_FREE:dashboard(force=True,status='DISK_LOW',phase='FINISHED');return 2
         model.cpu()
         if perceptual is not None:perceptual.cpu()
@@ -279,6 +292,11 @@ def main():
         print('Validation Photo V6 2K : '+str(metrics)+' | 3D '+('autorisee' if ready(retained_metrics) else 'bloquee'),flush=True)
         del mesh
         if a.cycles and run>=a.cycles:break
-        time.sleep(max(a.pause,600) if status in ('RATE_LIMITED','OFFLINE','COLLECTION_ERROR','EXHAUSTED','CACHE_FULL') else a.pause)
+        deadline=time.monotonic()+(max(a.pause,600) if status in ('RATE_LIMITED','OFFLINE','COLLECTION_ERROR','EXHAUSTED','CACHE_FULL') else a.pause)
+        while time.monotonic()<deadline:
+            if mobile_stop_requested():
+                print('ColorShift Mobile : arrêt après sauvegarde.',flush=True)
+                return 130
+            time.sleep(min(2,max(0,deadline-time.monotonic())))
     dashboard(force=True,status='COMPLETE',phase='FINISHED');return 0
 if __name__=='__main__':raise SystemExit(main())
