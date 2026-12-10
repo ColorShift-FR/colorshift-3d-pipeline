@@ -378,6 +378,7 @@ def collect_round(budget=8,max_seconds=None,progress=None,detector_factory=None,
                 if not resolved:
                     attempted.add(attempt_id);stats['carapi_no_photo']+=1;continue
                 row=resolved
+            if should_stop and should_stop():break
             if unsuitable_title(row['filename']):
                 attempted.add(attempt_id);stats['incomplete_or_detail_title']+=1;continue
             candidate=cache_candidate(row,row['group_id'],detector,blocked,seen,cache_root=CACHE,training=True,stats=stats)
