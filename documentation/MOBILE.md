@@ -68,3 +68,7 @@ Dans l'onglet **20 vues**, rechercher un modèle déjà présent dans le corpus,
 ## Annoter les angles réels
 
 Dans **Références → Angles à renseigner**, ouvrir un dossier et choisir l'angle réellement visible sur chaque photo, puis **Enregistrer l’angle**. Gauche/droite désigne le côté du véhicule, non celui de l'écran. Choisir la hauteur la plus proche ; laisser « Angle inconnu » si incertain. Les annotations sont réversibles, liées au hash de l'original et chargées au début du cycle suivant. La répartition train/validation/test reste intacte ; les photos de validation annotées servent seulement à la mesure. L'onglet Suivi distingue les angles synthétiques des angles réels validés. Pour la porte 3D, annoter notamment des ensembles multivues cohérents de validation (au moins quatre cibles dans deux familles). Ne pas supprimer `local/mobile/angle-labels/`, les exclusions ou les signalements lors des mises à jour.
+
+## Galerie à neuf vues
+
+L'onglet « 9 vues » présente huit orientations autour du véhicule et une vue verticale du dessus. L'ancien aperçu à vingt vues reste consultable jusqu'à la première publication du nouveau moteur ; il est signalé comme ancien. Les signalements restent liés à l'aperçu exact et sont limités au nombre de vues présentes. Les annotations historiques sont conservées et l'angle « Dessus » est ajouté.
