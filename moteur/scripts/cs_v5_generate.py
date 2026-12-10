@@ -27,7 +27,9 @@ def load_model(folder,ds,stage,device):
     c=torch.load(folder/(stage+'.pt'),map_location='cpu',weights_only=True)
     if c.get('version')!=VERSION or c.get('dataset')!=ds or c.get('stage')!=stage or c.get('origin')!='COLORSHIFT_RANDOM_INIT':raise ValueError('Incompatible V5 weights')
     model=PhotoV5() if stage=='photo' else MeshV3()
-    model.load_compatible(c['weights']);return model.eval().to(device)
+    if stage=='photo':model.load_compatible(c['weights'])
+    else:model.load_state_dict(c['weights'])
+    return model.eval().to(device)
 def prepared_inputs(paths):
     # Match the neutral foreground used during V5 training.
     from cs_random_references import TrainingFilter
