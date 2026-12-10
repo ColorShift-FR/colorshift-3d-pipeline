@@ -36,8 +36,10 @@ async function status(){
     const collectorAge=typeof c.updated==='number'?Math.max(0,Date.now()/1000-c.updated):null;
     const cRetry=Math.max(0,(c.retry_at||0)-Date.now()/1000);
     const collectionText=stopped?'Collecte arrêtée':collectorAge===null?'Collecte parallèle : pas encore de mesure':collectorAge>180?'Collecte CPU : mesure ancienne':c.status==='PAUSED'?'Collecte CPU : en pause':c.status==='STOPPED'?'Collecte CPU : arrêtée':cRetry>5?'Collecte CPU : '+(collectionReasons[c.status]||c.status)+' · reprise dans ~'+Math.ceil(cRetry/60)+' min':c.total>0?'Collecte CPU : '+(c.done||0)+' / '+c.total+' candidats · '+(c.accepted||0)+' nouvelles photos':'Collecte CPU : recherche et préparation';
-    $('collection-live').textContent=collectionText;
-    $('collection-live').hidden=collectorAge===null;
+    if($('collection-live')){
+        $('collection-live').textContent=collectionText;
+        $('collection-live').hidden=collectorAge===null;
+    }
     $('updated').textContent='Dernière mesure : '+(s.updated||'—')+' UTC'+(s.age===null?'':' · il y a '+Math.round(s.age/60)+' min');
     $('pause-state').textContent=s.pause_requested?'Pause demandée (après sauvegarde)':'Aucune pause demandée';$('pause-training').disabled=s.pause_requested;$('resume-training').disabled=!s.pause_requested;
     renderPrograms(s.programs||{});
