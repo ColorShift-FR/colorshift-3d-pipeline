@@ -33,7 +33,7 @@ ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'v6-2k-weights'
 LEGACY=ROOT/'local'/'v5-weights'
 MODE='PHOTO_FIRST_POSE_2K_V6'
-METRICS_VERSION=11
+METRICS_VERSION=12
 ANGLE_LABELS=ROOT/'local'/'mobile'/'angle-labels'
 assert tuple(LEGACY_VIEWS)==LABEL_VIEWS[:20]
 COLLECTION_TIME_BUDGET=90
@@ -210,16 +210,16 @@ def evaluate(model,manifest,rows,held,device,perceptual=None):
                 heldout_loss=sum(real)/len(real) if real else None,
                 heldout_groups=len({model_group(x[1]['group']) for x in held}),
                 heldout_count=len(held),diversity=mean(q,'diversity',0.),detail=mean(q,'detail',0.),
-                passed_fraction=mean(q,'passed',0.),iou=mean(photo,'iou'),
+                passed_fraction=mean(q,'passed',0.),intact_gallery_fraction=(sum(x.get('connected_min',0.)>=.9 for x in q)/len(q) if q else None),iou=mean(photo,'iou'),
                 rgb_error=mean(photo,'rgb_error'),texture_ratio=mean(photo,'texture_ratio'),
                 lpips=mean(photo,'lpips'),dino=mean(photo,'dino'))
 def objective(m):
-    return (2*m['calibrated_loss']+2*m['heldout_loss'] if m['heldout_loss'] is not None else 2*m['calibrated_loss'])+2*(1-m['passed_fraction'])+2*(1-m['pose_accuracy'])+3*(1-m.get('gallery_order',0))+2*(1-m.get('top_iou',0))+2*(1-m.get('gallery_iou',0))+(m['hr_loss'] or 0.)+.5*(m['hr_2k_steps']==0)+(2*(1-m['real_angle_accuracy']) if m.get('real_angle_accuracy') is not None else 0.)
+    return (2*m['calibrated_loss']+2*m['heldout_loss'] if m['heldout_loss'] is not None else 2*m['calibrated_loss'])+2*(1-m['passed_fraction'])+2*(1-(m.get('intact_gallery_fraction') or 0.))+2*(1-m['pose_accuracy'])+3*(1-m.get('gallery_order',0))+2*(1-m.get('top_iou',0))+2*(1-m.get('gallery_iou',0))+(m['hr_loss'] or 0.)+.5*(m['hr_2k_steps']==0)+(2*(1-m['real_angle_accuracy']) if m.get('real_angle_accuracy') is not None else 0.)
 def ready(m):
     # Provisional proxy thresholds: not a claim of photorealism or identity.
     return (m.get('metrics_version')==METRICS_VERSION and m['heldout_groups']>=2
             and m['heldout_loss'] is not None and m['heldout_loss']<=.85
-            and m['passed_fraction']>=.8 and m['diversity']>=.05 and m['detail']>=.015
+            and m['passed_fraction']>=.8 and (m.get('intact_gallery_fraction') or 0.)>=.8 and m['diversity']>=.05 and m['detail']>=.015
             and m.get('gallery_iou',0)>=.65 and m.get('top_iou',0)>=.60 and m.get('gallery_order',0)>=.80
             and m.get('pose_count',0)>=4 and m.get('pose_accuracy',0)>=.8
             and m.get('real_angle_count',0)>=4 and m.get('real_angle_groups',0)>=2
@@ -325,7 +325,7 @@ def main():
     if restore_optim(model,opt,resume_state.pop('optimizer',None)):
         print(f'Etat optimiseur Photo restaure (cycle {cycle}).',flush=True)
     else:print(f'Optimiseur Photo initialise (poids du cycle {cycle} conserves).',flush=True)
-    print(f'Photo V11 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; supervision 512 / 1024 / 2048.',flush=True)
+    print(f'Photo V12 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; supervision 512 / 1024 / 2048.',flush=True)
     validation_cache=None
     with Collector(a.budget) as collector:
         while not a.cycles or run<a.cycles:
