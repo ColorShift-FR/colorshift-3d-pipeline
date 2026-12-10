@@ -13,7 +13,7 @@ from cs_models import VIEWS
 from model3d.network import MeshV3
 from photo.network_v5 import PhotoV5,all_views9 as all_views,VERSION
 from photo.losses_v5 import appearance,angle_loss,view_quality9 as view_quality,target_quality,pose_accuracy,labelled_angle_loss,labelled_angle_accuracy,calibrated_geometry_loss
-from cs_angle_labels import VIEWS as LABEL_VIEWS,attach_labels,valid_index,distant_indices,angle
+from cs_angle_labels import VIEWS as LABEL_VIEWS,attach_labels,valid_index,distant_indices,angle,training_label
 from photo.refine_2k import patch_loss,render_2k
 from photo.perceptual_v5 import load_perceptual
 from photo.data_v5 import rgba,reference,exercises,real_tensors,self_exercises
@@ -27,7 +27,7 @@ ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'v6-2k-weights'
 LEGACY=ROOT/'local'/'v5-weights'
 MODE='PHOTO_FIRST_POSE_2K_V6'
-METRICS_VERSION=9
+METRICS_VERSION=10
 ANGLE_LABELS=ROOT/'local'/'mobile'/'angle-labels'
 assert tuple(LEGACY_VIEWS)==LABEL_VIEWS[:20]
 COLLECTION_TIME_BUDGET=90
@@ -70,20 +70,29 @@ def calibrated(manifest,row,rng,device,unknown_refs=False,extra_target=False):
     target=torch.stack([rgba(safe_path(manifest.parent,row['images'][VIEWS.index(VIEWS20[j])])) for j in targets]).to(device)
     return refs,poses,cameras(device)[targets][None],target
 def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
-    refs,poses,target,held=real_tensors(ex,device)
-    label=ex[1].get('angle_index')
+    refs,poses,target,held=real_tensors(ex,device,weak_poses=not validation)
+    manual=valid_index(ex[1].get('angle_index'))
+    label=ex[1].get('angle_index') if validation else training_label(ex[1])
     if not validation and rng is not None and rng.random()<.5:
         # Reflect the entire exercise, never change the pose without its pixels.
         refs=refs.flip(-1);poses=reflect_pose(poses);target=target.flip(-1)
         if valid_index(label):label=mirrored_label(label)
     low_target=F.interpolate(target[None],size=(min(256,target.shape[-1]),)*2,mode='area')[0].to(device)
     known=valid_index(label)
+    if not validation and not known:
+        # No camera evidence: reconstruct the observed photo with an auxiliary
+        # head. Never turn a side photo into a target for a novel camera.
+        observed=model.reconstruct_observed(reference(low_target)[None])
+        loss=appearance(observed,low_target[None])
+        if perceptual is not None:
+            lp,sim=perceptual(observed,low_target[None]);loss=loss+.25*lp+.2*(1-sim)
+        return loss,refs,poses,target,{'hr_level':0,'unposed':True}
     if known:j=nearest9(LABEL_VIEWS[label])
     else:
         # Unlabelled photos remain weak appearance supervision only.
         with torch.no_grad():
             guesses=all_views(model,refs,poses,resolution=128)[0]
-            j=min(range(9),key=lambda i:float(appearance(guesses[i:i+1],low_target[None],align=True)))
+            j=min(range(8),key=lambda i:float(appearance(guesses[i:i+1],low_target[None],align=True)))
     pred=model(refs,cameras(device)[None,j:j+1],poses)[0]
     # Compare at native 256 when available; the canonical crop at native
     # scale is already stored by the collector. No fabricated high-res targets.
@@ -100,9 +109,9 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
         # Same source, same pixels: learn visible wheels, lights, glazing and
         # exact foreground, not just a plausible average silhouette.
         loss=appearance(raw,low_target[None])+aligned_loss
-    if known and not validation:loss=loss+2*calibrated_geometry_loss(raw,low_target[None])
+    if manual and not validation:loss=loss+2*calibrated_geometry_loss(raw,low_target[None])
     metrics=target_quality(raw,low_target[None])
-    if known:
+    if manual:
         negatives=[k for k,(az,el) in enumerate(VIEWS20) if k!=j and (min((az-VIEWS20[j][0])%360,(VIEWS20[j][0]-az)%360)>=90 or abs(el-VIEWS20[j][1])>=45)]
         if negatives:
             if validation:
@@ -121,7 +130,7 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
         loss=loss+.25*lp+.2*(1-sim)
         metrics.update(lpips=float(lp.detach()),dino=float(sim.detach()))
     metrics['hr_level']=0
-    if target.shape[-1]>=512 and rng is not None:
+    if target.shape[-1]>=512 and rng is not None and manual:
         # Use the same coordinates as tiled inference.
         native=target
         base=pred
@@ -134,6 +143,7 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False):
                 baseline,_=patch_loss(model,base,pose,native,random.Random(seed),baseline=True,last_only=True)
                 metrics['hr_loss']=float(hr);metrics['hr_baseline']=float(baseline)
             elif not validation:loss=loss+hr
+    if not validation and not manual:loss=.35*loss
     return loss,refs,poses,target,metrics
 @torch.no_grad()
 def calibrated_gallery(manifest,row,device):
@@ -218,7 +228,7 @@ def load_photo(path,ds,device):
         old=torch.load(LEGACY/'working.pt',map_location='cpu',weights_only=True)
         if old.get('version')==5 and old.get('dataset')==ds and old.get('origin')=='COLORSHIFT_RANDOM_INIT':
             missing,unexpected=model.load_state_dict(old['weights'],strict=False)
-            if unexpected or any(not k.startswith(('view_embed.','view_cond.','view_seed.','hr_stages.','hr_steps','angle_head.','top_','geometry.','geometry_mix.')) for k in missing):raise ValueError('Unsafe V5 migration')
+            if unexpected or any(not k.startswith(('view_embed.','view_cond.','view_seed.','hr_stages.','hr_steps','angle_head.','top_','geometry.','geometry_mix.','observed_head.')) for k in missing):raise ValueError('Unsafe V5 migration')
             print('Poids V5 transferes ; nouveaux etages et validation 2K a apprendre.',flush=True)
     return model.to(device),0
 def preview(model,mesh,ex,manifest,row,device,status):
@@ -311,8 +321,11 @@ def main():
         hidden=exercises(rows,'train',731+cycle,20,False)
         visible=self_exercises(rows,'train',901+cycle,20)
         # Reserve a separate pool for real supervised angle targets.
-        annotated=[ex for ex in hidden+visible if valid_index(ex[1].get('angle_index'))]
+        annotated=[ex for ex in hidden+visible if valid_index(training_label(ex[1]))]
         rng.shuffle(annotated)
+        annotated.sort(key=lambda ex:valid_index(ex[1].get('angle_index')),reverse=True)
+        unknown=[ex for ex in visible if not valid_index(training_label(ex[1]))]
+        print(f'Supervision reelle : {len(annotated)} exercices avec angle manuel ou indice de titre ; {len(unknown)} reconstructions sans angle.',flush=True)
         tr=hidden+visible
         val=exercises(rows,'validation',519,12,False)
         print(f'References coherentes : {len(hidden)} exercices reels multi-vues TRAIN / {len(val)} VALIDATION ; {len(visible)} reconstructions visibles.',flush=True)
@@ -333,8 +346,10 @@ def main():
             hr_level=0
             if tr and i%3==0:
                 pool=visible if (i//3)%2==0 and visible else (hidden or visible)
-                ex=annotated[(i//6)%len(annotated)] if annotated and (i//3)%2==0 else pool[(i//6)%len(pool)]
-                loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng);hr_level=m['hr_level'];kind='photo reelle cachee' if ex[2] else 'auto-reconstruction visible'
+                if annotated and (i//3)%2==0:ex=annotated[(i//6)%len(annotated)]
+                elif unknown:ex=unknown[(i//6)%len(unknown)]
+                else:ex=pool[(i//6)%len(pool)]
+                loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng);hr_level=m['hr_level'];kind='apparence sans pose (tete separee)' if m.get('unposed') else 'photo reelle avec angle' 
             else:
                 row=tasks[i%len(tasks)]
                 refs,poses,cam,target=calibrated(manifest,row,rng,device,unknown_refs=(i%2==0),extra_target=True)
