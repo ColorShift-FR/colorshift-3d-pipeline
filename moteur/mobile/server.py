@@ -18,6 +18,7 @@ LOCAL=ENGINE.parent/'local'
 ASSETS=Path(__file__).resolve().parent
 sys.path.insert(0,str(ENGINE/'scripts'))
 from cs_angle_labels import options as angle_options,read_label,valid_index
+from cs_reference_pilot import read_pilot, LIMIT as PILOT_LIMIT
 ID=re.compile(r'commons-[1-9][0-9]{0,20}\Z')
 HEX=re.compile(r'[a-f0-9]{64}\Z')
 REASONS={'incomplete','wrong_model','bad_mask','blurry','multiple_vehicles','other'}
@@ -106,6 +107,16 @@ class Store:
     def decision(self,ident):
         if not ID.fullmatch(ident):return {}
         return read_json(self.reviews/(ident+'.json'),{})
+    def reference_pilot(self):
+        d=read_pilot(self.local/'mobile'/'reference-pilot.json')
+        rows=self.records();items=[]
+        for item in d.get('items',[])[:PILOT_LIMIT]:
+            if not isinstance(item,dict):continue
+            row=rows.get(item.get('id'))
+            if not row or row.get('sha256')!=item.get('sha256') or row.get('weak_mask_sha256')!=item.get('mask_sha256'):continue
+            if self.decision(row['id']).get('decision')=='rejected':continue
+            items.append({**{k:item.get(k) for k in ('id','decision','reason','angle','candidate_angle','mirror_agrees','angle_margin','quality_margin')},'group':row.get('group',''),'title':row.get('title',''),'manual_angle':read_label(self.angle_labels,row),'manual_decision':self.decision(row['id']).get('decision','pending')})
+        return {'phase':d.get('phase','NOT_STARTED'),'error':d.get('error'),'total':min(PILOT_LIMIT,len(d.get('selection',[]))),'items':items,'angle_options':angle_options()}
     def reference_list(self,offset=0,limit=20,mode='pending'):
         rows=[]
         for ident,r in reversed(list(self.records().items())):
@@ -308,6 +319,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_data(200,state)
             if path=='/api/gallery':return self.send_data(200,store.gallery())
             if path=='/api/preview-choice':return self.send_data(200,{**store.preview_selection(),'options':store.preview_options()})
+            if path=='/api/reference-pilot':return self.send_data(200,store.reference_pilot())
             if path=='/api/reference-groups':
                 q=parse_qs(url.query);offset=max(0,min(100000,int(q.get('offset',['0'])[0])))
                 mode=q.get('mode',['pending'])[0]
