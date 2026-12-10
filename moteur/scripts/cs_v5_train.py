@@ -261,7 +261,7 @@ def main():
             loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step()
             if hr_level:model.hr_steps[:hr_level]+=1
             print(f'Photo V6 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {float(loss.detach()):.4f}',flush=True)
-            dashboard(batch=i+1,batches=steps,train_loss=float(loss.detach()))
+            dashboard(batch=i+1,batches=steps,train_loss=float(loss.detach()),collection_retry_seconds=max(0,math.ceil(next_collection_at-time.monotonic())))
         dashboard(phase='VALIDATION')
         metrics=evaluate(model,manifest,prior['validation'],val,device,perceptual)
         checkpoint(WEIGHTS/'working.pt',model,ds,cycle,metrics)
