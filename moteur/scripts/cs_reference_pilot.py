@@ -173,7 +173,10 @@ def run():
             if stop.is_set():publish('PAUSED');return
             publish('DOWNLOADING',files_done=i,current_file=name)
             print(f'Test IA : fichier {i+1}/{len(MODEL_FILES)} {name}',flush=True)
-            hf_hub_download(repo_id=MODEL,revision=REVISION,filename=name,etag_timeout=10)
+            try:
+                hf_hub_download(repo_id=MODEL,revision=REVISION,filename=name,local_files_only=True)
+            except FileNotFoundError:
+                hf_hub_download(repo_id=MODEL,revision=REVISION,filename=name,etag_timeout=10)
         if stop.is_set():publish('PAUSED');return
         publish('LOADING',files_done=len(MODEL_FILES),current_file='')
         processor=AutoProcessor.from_pretrained(MODEL,revision=REVISION,trust_remote_code=False,local_files_only=True)
