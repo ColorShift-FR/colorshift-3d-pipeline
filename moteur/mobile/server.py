@@ -209,12 +209,12 @@ class Store:
         if len(raw)>32*1024*1024:raise ValueError('Aperçu trop volumineux')
         parser=GalleryParser();parser.feed(raw.decode('utf-8'))
         views=sorted(parser.views,key=lambda v:v['view'])
-        if [v['view'] for v in views]!=list(range(1,21)):views=[]
+        if [v['view'] for v in views] not in (list(range(1,10)),list(range(1,21))):views=[]
         return {'preview_id':digest(raw),'views':views}
     def report(self,view,reason,preview_id):
         if type(view) is not int or not 1<=view<=20 or reason not in VIEW_REASONS:raise ValueError('Signalement invalide')
         gallery=self.gallery()
-        if not isinstance(preview_id,str) or not HEX.fullmatch(preview_id) or gallery['preview_id']!=preview_id or not gallery['views']:
+        if not isinstance(preview_id,str) or not HEX.fullmatch(preview_id) or gallery['preview_id']!=preview_id or not gallery['views'] or view>len(gallery['views']):
             raise ValueError('Aperçu actualisé : rechargez avant de signaler')
         ident=secrets.token_hex(16);item=gallery['views'][view-1]
         image=base64.b64decode(item['image'].split(',',1)[1],validate=True)
