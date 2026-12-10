@@ -116,3 +116,28 @@ class RandomPhotoTests(unittest.TestCase):
             self.assertEqual(first[0]['id'],'2')
             fallback=random_candidates(db,{'2'},42,limit=1,priority='train')
             self.assertEqual(fallback[0]['id'],'1')
+    def test_collection_time_budget_preserves_local_corpus(self):
+        import cs_random_references as collector
+        from contextlib import ExitStack
+        from types import SimpleNamespace
+        state=dict(schema=1,round=0,attempted=[],records=[],rejected=0,retry_after=0,preferred_provider='WIKIDATA_DIRECT_V1')
+        rows=[dict(id=str(i),group_id='renault/clio',filename=f'Clio {i}.jpg') for i in range(3)]
+        progress=[]
+        with tempfile.TemporaryDirectory() as d,ExitStack() as stack:
+            root=Path(d)
+            for name,value in [('AUTO',root),('CACHE',root/'cache'),('STATE',root/'collection.json')]:
+                stack.enter_context(patch.object(collector,name,value))
+            for name,value in [('initialize',None),('read_state',state),('migrate_filter',False),('valid_records',[]),('random_candidates',rows),('carapi_available',False),('TrainingFilter',object()),('blocked_ids',set()),('save',None)]:
+                stack.enter_context(patch.object(collector,name,return_value=value))
+            stack.enter_context(patch.object(collector.shutil,'disk_usage',return_value=SimpleNamespace(free=collector.MIN_FREE+1)))
+            clock=stack.enter_context(patch.object(collector.time,'monotonic',return_value=100.))
+            def attempt(*args,**kwargs):
+                clock.return_value=195.
+                return None
+            candidate=stack.enter_context(patch.object(collector,'cache_candidate',side_effect=attempt))
+            status,local=collector.collect_round(8,max_seconds=90,progress=lambda *v:progress.append(v))
+            self.assertEqual(status,'TIME_BUDGET')
+            self.assertEqual(local,[])
+            self.assertEqual(candidate.call_count,1)
+            self.assertEqual(state['attempted'],['0'])
+            self.assertEqual(progress[-1],(1,3,0))
