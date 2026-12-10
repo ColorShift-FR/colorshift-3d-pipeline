@@ -25,3 +25,19 @@ class DashboardTests(unittest.TestCase):
             p=Path(d)/'dashboard.json'
             with patch('cs_training_dashboard.FILE',p):update(enabled=False,force=True,status='RUNNING')
             self.assertFalse(p.exists())
+    def test_local_countdown_without_network(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'dashboard.json'
+            with patch('cs_training_dashboard.FILE',p),patch('cs_training_dashboard.revision',return_value='a'*40),patch('cs_training_dashboard.send') as send:
+                update(enabled=True,reset=True,sync=False,phase='BETWEEN_CYCLES',wait_seconds=30,collection_retry_seconds=600,collection_status='OFFLINE')
+                send.assert_not_called()
+                data=json.loads(p.read_text())['data']
+                self.assertEqual(data['wait_seconds'],30)
+                self.assertEqual(data['collection_retry_seconds'],600)
+                self.assertEqual(data['phase'],'BETWEEN_CYCLES')
+                def check_local_first(_):
+                    self.assertEqual(json.loads(p.read_text())['data']['phase'],'TRAINING')
+                    return True
+                send.side_effect=check_local_first
+                update(enabled=True,force=True,phase='TRAINING',batch=1,batches=48)
+                send.assert_called_once()
