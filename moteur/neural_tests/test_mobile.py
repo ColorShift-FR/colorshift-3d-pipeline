@@ -62,7 +62,7 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(self.store.reference_list(mode='pending')['total'],0)
         self.assertEqual(self.store.reference_list(mode='rejected')['total'],1)
         from cs_random_references import blocked_ids
-        with patch('cs_random_references.ROOT',self.local.parent),patch('cs_random_references.AUTO',self.local/'v4-auto'),patch('cs_random_references.CONFIG',self.local/'absent.json'),patch('cs_random_references.old_ids',return_value=set()),patch('cs_random_references.default_library',return_value=self.local/'absent'):
+        with patch('cs_random_references.ROOT',self.local.parent),patch('cs_random_references.AUTO',self.local/'v4-auto'),patch('cs_random_references.CONFIG',self.local/'absent.json'),patch('cs_random_references.old_ids',side_effect=set),patch('cs_random_references.default_library',return_value=self.local/'absent'):
             self.assertIn('commons-123',blocked_ids())
             self.store.review('commons-123','pending','')
             self.assertNotIn('commons-123',blocked_ids())
