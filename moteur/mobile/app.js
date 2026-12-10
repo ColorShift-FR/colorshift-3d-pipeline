@@ -55,8 +55,8 @@ function renderMetrics(s){
     const d=s.data||{},m=s.metrics||{},root=$('metrics');
     const expanded=new Set([...root.querySelectorAll('details[open]')].map(e=>e.dataset.section));
     root.replaceChildren();
-    // These are the experimental Photo V14 gates, not a percent-complete estimate.
-    const current=m.metrics_version===14;
+    // These are the experimental Photo V15 gates, not a percent-complete estimate.
+    const current=m.metrics_version===15;
     const valid=v=>typeof v==='number'&&Number.isFinite(v);
     function group(name,description,collapse=false){
         const el=node(collapse?'details':'section',undefined,'metric-section');
@@ -70,7 +70,7 @@ function renderMetrics(s){
         const head=node('div',undefined,'metric-heading');head.append(node('span',label),node('strong',displayMetric(value,format)));el.append(head);
         if(target){
             const measured=valid(value)&&pass!==null;
-            const state=!current?'Seuil V14 indicatif':!measured?'À mesurer':pass?'Objectif atteint':'À améliorer';
+            const state=!current?'Seuil V15 indicatif':!measured?'À mesurer':pass?'Objectif atteint':'À améliorer';
             const line=node('div',undefined,'metric-target');
             line.append(node('span',target),node('span',state,'metric-state '+(!current||!measured?'neutral':pass?'met':'unmet')));el.append(line)
         }
@@ -85,7 +85,7 @@ function renderMetrics(s){
     const overview=group('État de la qualité',s.report_cycle?'Mesures du candidat au cycle '+s.report_cycle+' · critères expérimentaux V'+(m.metrics_version??'—'):'Aucun rapport de validation disponible.');
     overview.append(node('p',s.photo_ready?'Photo retenue : autorisation de la phase 3D':'Photo retenue : passage à la 3D bloqué','quality-headline'));
     if(s.candidate_photo_ready===true||s.candidate_photo_ready===false)overview.append(node('p',s.candidate_photo_ready?'Dernier candidat : critères franchis.':'Dernier candidat : critères non franchis.','muted'));
-    if(!current)overview.append(node('p','Les seuils affichés sont ceux de V14 ; les anciennes mesures ne sont pas déclarées conformes.','muted'));
+    if(!current)overview.append(node('p','Les seuils affichés sont ceux de V15 ; les anciennes mesures ne sont pas déclarées conformes.','muted'));
     if(current){
         const geometryOK=valid(m.gallery_order)&&m.gallery_order>=.8&&valid(m.gallery_iou)&&m.gallery_iou>=.65&&valid(m.top_iou)&&m.top_iou>=.6;
         if(geometryOK)overview.append(node('p','Géométrie fictive : les trois objectifs principaux sont atteints.','quality-note'));
@@ -96,11 +96,18 @@ function renderMetrics(s){
     const photo=group('1. Qualité des voitures réelles','Priorité : reconnaître fidèlement le véhicule, sans flou ni vues répétées.');
     min(photo,'Galeries réelles conformes','passed_fraction',.8,'percent','Part des exercices dont la galerie entière passe les contrôles de netteté, cadrage et diversité.');
     min(photo,'Galeries sans fragmentation','intact_gallery_fraction',.8,'percent','Part des galeries dont les neuf silhouettes comportent au moins 90 % de leur surface visible dans une même composante. Ce contrôle ne garantit pas la fidélité au modèle.');
-    max(photo,'Erreur des détails visibles','observed_detail_error',.45,'number','Reconstruction de photos réelles réservées à la validation à 512 px. Plus bas est préférable. Ce test ne mesure pas une rotation.');
+    max(photo,'Erreur des détails visibles','observed_detail_error',.32,'number','Reconstruction de photos réelles réservées à la validation à 512 px. Plus bas est préférable. Ce test ne mesure pas une rotation.');
     min(photo,'Photos 512 évaluées','observed_detail_count',2,'count','Cibles réelles natives de validation, distinctes du train.');
-    max(photo,'Erreur de détails des nouvelles vues','novel_detail_error',.60,'number','Comparaison alignée avec des cibles réelles dont l’angle est annoté ; plus bas est préférable.');
+    max(photo,'Erreur de détails des nouvelles vues','novel_detail_error',.48,'number','Comparaison alignée avec des cibles réelles dont l’angle est annoté ; plus bas est préférable.');
+    min(photo,'Nouvelles vues 512 annotées','novel_detail_count',2,'count','Cibles réelles cachées et orientées, distinctes des reconstructions observées.');
+    max(photo,'Erreur de netteté des nouvelles vues','sharpness_error',.38,'number','Comparaison du contraste local et des bandes de fréquence avec la cible.');
+    max(photo,'Erreur de structure des nouvelles vues','structure_error',.42,'number','Comparaison des régions et de leur couverture avec la cible réelle, sans imposer de pièces fictives.');
+    max(photo,'Déficit de détail (anti-flou)','blob_score',.35,'number','Manque de contraste local par rapport à la cible ; pas une probabilité ni un détecteur de roues.');
+    row(photo,'Netteté des photos observées',m.observed_sharpness_error,'number','Mesure indépendante sur les photos 512 de validation, pas sur les vues inédites.');
+    row(photo,'Structure des photos observées',m.observed_structure_error,'number','Erreur de régions sur les photos observées.');
+    row(photo,'Déficit de détail observé',m.observed_blob_score,'number','Contraste manquant dans les reconstructions observées.');
     min(photo,'Netteté des détails','detail',.015,'number','Contraste des détails à l’intérieur de la carrosserie. Plus haut est préférable.');
-    const texture=m.texture_ratio;row(photo,'Fidélité des textures',texture,'percent','Rapport entre les détails de la sortie et de la référence sur leur zone commune. 100 % signifie une énergie de détail comparable, pas une photo parfaite.','Objectif : 50 à 200 %',valid(texture)?texture>=.5&&texture<=2:null);
+    const texture=m.texture_ratio;row(photo,'Fidélité des textures',texture,'percent','Rapport entre les détails de la sortie et de la référence sur leur zone commune. 100 % signifie une énergie de détail comparable, pas une photo parfaite.','Objectif : 70 à 150 %',valid(texture)?texture>=.7&&texture<=1.5:null);
     max(photo,'Erreur photographique','heldout_loss',.85,'number','Erreur sur les références réelles cachées. Plus bas est préférable ; ce n’est pas un pourcentage.');
     min(photo,'Silhouette réelle','iou',.7,'percent','Recouvrement entre la silhouette générée et la cible réelle.');
     max(photo,'Erreur des couleurs','rgb_error',.18,'percent','Écart moyen des couleurs sur la zone commune.');
