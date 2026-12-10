@@ -10,7 +10,7 @@ def pack_optim(model,optim):
 
 def restore_optim(model,optim,payload):
     """Only restore into a fresh optimizer, and reject incompatible states."""
-    if not payload:return False
+    if not isinstance(payload,dict) or not payload:return False
     if optim.state:raise ValueError('Optimizer must be fresh before resume')
     initial=optim.state_dict()
     try:
