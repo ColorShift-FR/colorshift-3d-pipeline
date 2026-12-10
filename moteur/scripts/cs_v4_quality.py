@@ -18,12 +18,12 @@ def projected_mask(occupancy,az,el,size=64):
     # A voxel has finite projected footprint. Coarse approximation only.
     width=max(3,2*int(round(size/(1.12*(vox.shape[0]-1))/2))+1)
     return np.asarray(Image.fromarray(mask).filter(ImageFilter.MaxFilter(width)))>0
-def check_consistency(occupancy,views,min_iou=.42,mean_iou=.60):
+def check_consistency(occupancy,views,min_iou=.42,mean_iou=.60,camera_views=VIEWS20):
     # views are normalized premultiplied RGBA tensors (20,4,H,W).
     arr=np.asarray(views)
-    if arr.ndim!=4 or arr.shape[:2]!=(20,4):raise ValueError('Twenty ordered RGBA views required')
+    if arr.ndim!=4 or arr.shape[:2]!=(len(camera_views),4):raise ValueError('Twenty ordered RGBA views required')
     scores=[]
-    for i,(az,el) in enumerate(VIEWS20):
+    for i,(az,el) in enumerate(camera_views):
         predicted=projected_mask(occupancy,az,el)
         mask=np.asarray(Image.fromarray(((arr[i,3]+1)*127.5).clip(0,255).astype(np.uint8)).resize((64,64),Image.Resampling.BOX))>127
         union=(predicted|mask).sum()
