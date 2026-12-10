@@ -1,5 +1,5 @@
 """Photo-first V5 autonomous training. Separate photo checkpoint and delayed 3D adaptation."""
-import argparse,math,random,shutil,time
+import argparse,math,random,shutil,time,json,os
 from pathlib import Path
 import torch
 import torch.nn.functional as F
@@ -19,7 +19,11 @@ from photo.perceptual_v5 import load_perceptual
 from photo.data_v5 import rgba,reference,exercises,real_tensors,self_exercises
 from train_colorshift import atomic_torch
 from cs_reference_download import save
-from cs_training_dashboard import update as dashboard
+from cs_training_dashboard import update as dashboard_update
+from cs_parallel_collection import Collector,STATUS as COLLECTION_STATUS
+
+def dashboard(**kwargs):
+    return dashboard_update(async_sync=True,**kwargs)
 from cs_training_preview import init_preview,publish_preview
 from cs_preview_choice import choose_preview,read_choice
 from torch.utils.data import DataLoader
@@ -283,8 +287,8 @@ def wait_for_mobile_resume():
         time.sleep(5)
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--cycles',type=int,default=0);p.add_argument('--budget',type=int,default=8);p.add_argument('--pause',type=int,default=30);a=p.parse_args()
-    if a.cycles<0 or not 1<=a.budget<=12 or a.pause<30:raise ValueError('Invalid limits')
+    p=argparse.ArgumentParser();p.add_argument('--cycles',type=int,default=0);p.add_argument('--budget',type=int,default=8);p.add_argument('--pause',type=int,default=0);a=p.parse_args()
+    if a.cycles<0 or not 1<=a.budget<=12 or a.pause<0:raise ValueError('Invalid limits')
     if mobile_stop_requested():return 130
     if not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
     WEIGHTS.mkdir(parents=True,exist_ok=True);device='cuda';torch.manual_seed(42)
@@ -309,171 +313,174 @@ def main():
     model,cycle=load_photo(WEIGHTS/'working.pt',ds,device)
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4);run=0
     print(f'Photo V11 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; supervision 512 / 1024 / 2048.',flush=True)
-    next_collection_at=0.;last_collection_status='COLLECTING'
-    while not a.cycles or run<a.cycles:
-        if not wait_for_mobile_resume():
-            print('ColorShift Mobile : arrêt demandé, poids sauvegardés conservés.',flush=True)
-            return 130
-        if shutil.disk_usage(WEIGHTS).free<MIN_FREE:dashboard(force=True,status='DISK_LOW',phase='FINISHED');return 2
-        dashboard(sync=False,status='RUNNING',phase='CORPUS',cycle=cycle+1,batch=0,batches=0,wait_seconds=0,
-                  collection_candidates_done=0,collection_candidates_total=0,collection_accepted=0)
-        if time.monotonic()>=next_collection_at:
-            model.cpu()
-            if perceptual is not None:perceptual.cpu()
-            torch.cuda.empty_cache()
-            def collection_progress(done,total,accepted):
-                dashboard(sync=False,phase='CORPUS',collection_status='COLLECTING',
-                          collection_candidates_done=done,collection_candidates_total=total,collection_accepted=accepted)
-            status,rows=collect(a.budget,max_seconds=COLLECTION_TIME_BUDGET,progress=collection_progress)
-            last_collection_status=status
-            next_collection_at=time.monotonic()+collection_retry_delay(status,read_state())
-            model.to(device)
-            if perceptual is not None:perceptual.to(device)
-        else:
-            status=last_collection_status
-            rows=valid_records(read_state())
-            print(f'Collecte en attente : {status} ; apprentissage local poursuivi avec {len(rows)} photos.',flush=True)
-        if status=='DISK_LOW':dashboard(force=True,status='DISK_LOW',phase='FINISHED');return 2
-        if mobile_stop_requested():return 130
-        rows=attach_labels(rows,ANGLE_LABELS)
-        labelled_train=sum(angle(r) is not None and r['split']=='train' for r in rows)
-        labelled_val=sum(angle(r) is not None and r['split']=='validation' for r in rows)
-        print(f'Angles reels annotes : {labelled_train} TRAIN / {labelled_val} VALIDATION.',flush=True)
-        cycle+=1;run+=1;rng=random.Random(731+cycle)
-        hidden=exercises(rows,'train',731+cycle,20,False)
-        visible=self_exercises(rows,'train',901+cycle,32,rotate=True)
-        oriented=self_exercises([r for r in rows if valid_index(training_label(r))],'train',1101+cycle,24)
-        # Oriented pool is separate from the broad rotating appearance pool.
-        # Reserve a separate pool for real supervised angle targets.
-        annotated=list({ex[1]['sha256']:ex for ex in oriented+visible+hidden if valid_index(training_label(ex[1]))}.values())
-        rng.shuffle(annotated)
-        annotated.sort(key=lambda ex:valid_index(ex[1].get('angle_index')),reverse=True)
-        unknown=[ex for ex in visible if not valid_index(training_label(ex[1]))]
-        print(f'Supervision reelle : {len(annotated)} exercices avec angle manuel ou indice de titre ; {len(unknown)} reconstructions sans angle.',flush=True)
-        real_schedule=[]
-        for k in range(max(len(annotated),len(unknown))):
-            if k<len(annotated):real_schedule.append(annotated[k])
-            if k<len(unknown):real_schedule.append(unknown[k])
-        tr=real_schedule
-        val=exercises(rows,'validation',519,12,False)
-        print(f'References coherentes : {len(hidden)} exercices reels multi-vues TRAIN / {len(val)} VALIDATION ; {len(visible)} reconstructions visibles.',flush=True)
-        dashboard(dataset='COLORSHIFT_WEAK_REAL',photo_architecture='POSE_PROGRESSIVE_2048',focus='photo',stage='photo',cycle=cycle,phase='TRAINING',weak_photos=len(rows),weak_validation=sum(r['split']=='validation' for r in rows),weak_test=sum(r['split']=='test' for r in rows),weak_models=len({r['group'] for r in rows}),collection_status=status,collection_retry_seconds=max(0,int(next_collection_at-time.monotonic())))
-        # Compare on the same held-out exercises each cycle, independently of mesh.
-        best_path=WEIGHTS/'photo.pt'
-        previous=None
-        if best_path.is_file():
-            dashboard(sync=False,phase='VALIDATION')
-            best,_=load_photo(best_path,ds,device);previous=evaluate(best,manifest,prior['validation'],val,device,perceptual);del best
-        model.train();tasks=prior['train'].copy();rng.shuffle(tasks)
-        # One real step for one calibrated step; no artificial fixed 20-photo limit.
-        real_pool_size=len(annotated)+len(unknown)
-        steps=64 if not tr else max(64,2*real_pool_size)
-        # Prefer actual high-resolution targets in the real-photo exercises.
-        # The exercise selectors already prioritize ordinary vehicles and native detail.
-        dashboard(sync=False,phase='TRAINING',batch=0,batches=steps)
-        for i in range(steps):
-            opt.zero_grad(set_to_none=True)
-            hr_level=0
-            if tr and i%2==0:
-                ex=real_schedule[(i//2)%len(real_schedule)]
-                loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng);hr_level=m['hr_level'];kind='apparence sans pose (tete separee)' if m.get('unposed') else 'photo reelle avec angle' 
-            else:
-                row=tasks[i%len(tasks)]
-                refs,poses,cam,target=calibrated(manifest,row,rng,device,unknown_refs=(i%2==0),extra_target=True)
-                pred=model(refs,cam,poses)[0]
-                local_indices=(cam[0,:,None]-cameras(device)[None]).square().sum(-1).argmin(-1)
-                indices=torch.tensor([LABEL_VIEWS.index(VIEWS20[int(k)]) for k in local_indices],device=device)
-                logits=model.classify_angle(torch.stack([reference(t) for t in target]))
-                import numpy as np
-                occupancy=torch.from_numpy(np.load(safe_path(manifest.parent,row['occupancy']),allow_pickle=False)).float()[None].to(device)
-                geom=model.geometry_loss(refs,poses,occupancy)
-                loss=appearance(pred,target)+4*calibrated_geometry_loss(pred,target)+3*geom+.25*F.cross_entropy(logits,indices);kind='volume + 3 angles calibres'
-            if not torch.isfinite(loss):raise ValueError('Nonfinite V5 loss')
-            loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step()
-            if hr_level:
-                model.hr_steps[:hr_level]+=1;model.joint_hr_steps[:hr_level]+=1
-            print(f'Photo V6 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {float(loss.detach()):.4f}',flush=True)
-            dashboard(batch=i+1,batches=steps,train_loss=float(loss.detach()),collection_retry_seconds=max(0,math.ceil(next_collection_at-time.monotonic())))
-        dashboard(phase='VALIDATION')
-        metrics=evaluate(model,manifest,prior['validation'],val,device,perceptual)
-        checkpoint(WEIGHTS/'working.pt',model,ds,cycle,metrics)
-        accepted=previous is None or (ready(metrics) and not ready(previous)) or (ready(metrics)==ready(previous) and objective(metrics)<objective(previous))
-        if accepted:checkpoint(best_path,model,ds,cycle,metrics)
-        elif best_path.is_file():
-            best,old_cycle=load_photo(best_path,ds,device)
-            checkpoint(best_path,best,ds,old_cycle,previous);del best
-        # Preview current candidate even if not promoted. Never send collapsed
-        # views to geometry, including the diagnostic gallery.
-        mesh=None
-        retained_metrics=metrics if accepted else previous
-        # Continue adapting the retained Photo checkpoint even if a later candidate is rejected.
-        retained=model if accepted else None
-        if ready(retained_metrics):
-            if retained is None:retained,_=load_photo(best_path,ds,device)
-            photo_cycle=int(torch.load(best_path,map_location='cpu',weights_only=True)['cycle'])
-            mesh=MeshV3(view_count=9).to(device)
-            mesh_path=WEIGHTS/'mesh9.pt'
-            mesh_work=WEIGHTS/'mesh9-working.pt'
-            resume=mesh_work if mesh_work.is_file() else mesh_path
-            if resume.is_file():
-                c=torch.load(resume,map_location='cpu',weights_only=True)
-                if c.get('dataset')==ds:mesh.load_state_dict(c['weights'])
-            loader=DataLoader(Vehicles9(manifest,data['samples'],'train'),batch_size=1,shuffle=True)
-            # Calibrated prior only: no unverified real target occupancy.
-            dashboard(stage='mesh',focus='both',phase='TRAINING')
-            score(mesh,loader,'mesh','cuda',optim=torch.optim.AdamW(mesh.parameters(),lr=1e-4))
-            # Adapt only on generated batches passing the same per-vehicle gate.
-            from cs_models import mesh_loss
-            mesh.train();mopt=torch.optim.AdamW(mesh.parameters(),lr=5e-5);used=0
-            for refs,poses,_,vox in loader:
-                views=all_views(retained,refs.to(device),poses.to(device),resolution=256)
-                if not view_quality(views[0])['passed']:continue
-                mopt.zero_grad(set_to_none=True);l=mesh_loss(mesh(views),vox.to(device));l.backward();mopt.step();used+=1
-            # Measure generated-view geometry on untouched procedural validation.
-            mesh.eval();values=[]
-            with torch.no_grad():
-                for refs,poses,_,vox in DataLoader(Vehicles9(manifest,data['samples'],'validation'),batch_size=1):
-                    v=all_views(retained,refs.to(device),poses.to(device),resolution=256)
-                    if not view_quality(v[0])['passed']:continue
-                    p=mesh(v).sigmoid().cpu()>.5;t=vox>.5
-                    values.append(float((p&t).sum()/(p|t).sum().clamp_min(1)))
-            candidate_mesh=dict(metrics_version=METRICS_VERSION,version=VERSION,dataset=ds,stage='mesh',origin='COLORSHIFT_RANDOM_INIT',weights=clone(mesh),photo_cycle=photo_cycle,validation_iou=sum(values)/len(values) if values else 0.)
-            atomic_torch(mesh_work,candidate_mesh)
-            if used and len(values)>=4 and candidate_mesh['validation_iou']>=.60:
-                previous_mesh=torch.load(mesh_path,map_location='cpu',weights_only=True) if mesh_path.is_file() else {}
-                if previous_mesh.get('metrics_version')!=METRICS_VERSION or previous_mesh.get('photo_cycle')!=photo_cycle or candidate_mesh['validation_iou']>=previous_mesh.get('validation_iou',0):atomic_torch(mesh_path,candidate_mesh)
-                else:mesh.load_state_dict(previous_mesh['weights'])
-            else:mesh=None
-            if retained is not model:
-                # Gallery shows the current photo candidate; a different retained
-                # photo cycle must not be presented as its matching reconstruction.
-                mesh=None
-            del retained
-        save(WEIGHTS/'report.json',dict(version=VERSION,cycle=cycle,metrics=metrics,accepted=accepted,photo_ready=ready(retained_metrics),candidate_photo_ready=ready(metrics),qualified=False))
-        choice_path=ROOT/'local'/'mobile'/'preview-choice.json'
-        result_path=ROOT/'local'/'mobile'/'preview-result.json'
-        request=read_choice(choice_path)
-        previous_choice=read_choice(result_path)
-        ex,choice=choose_preview(rows,val,tr,request,previous_choice,cycle)
-        caption='Cycle '+str(cycle)+' — '+('Candidat retenu' if accepted else 'Candidat non retenu')+' — '+('Validation globale Photo franchie' if ready(metrics) else 'Validation globale Photo NON FRANCHIE')+' — '+('3D en adaptation' if mesh is not None else '3D suspendue')+' — Aperçu de diagnostic, hors score global'
-        if preview(model,mesh,ex,manifest,prior['validation'][0],device,caption):
-            result_path.parent.mkdir(parents=True,exist_ok=True)
-            save(result_path,{**choice,'cycle':cycle})
-
-        dashboard(force=True,phase='CYCLE_DONE',stage='photo',decision='ACCEPTED' if accepted else 'REJECTED',validation_loss=objective(metrics),photo_heldout=metrics['heldout_loss'],photo_diversity=metrics['diversity'],photo_detail=metrics['detail'],photo_heldout_groups=metrics['heldout_groups'],photo_hr_2k_steps=metrics['hr_2k_steps'],photo_hr_val_count=metrics['hr_val_count'],photo_pose_accuracy=metrics['pose_accuracy'],photo_real_angle_count=metrics['real_angle_count'],photo_real_angle_accuracy=metrics['real_angle_accuracy'],photo_hr_loss=metrics['hr_loss'],photo_hr_baseline=metrics['hr_baseline'],photo_gate='PASSED' if ready(retained_metrics) else 'BLOCKED')
-        print('Validation Photo V6 2K : '+str(metrics)+' | 3D '+('autorisee' if ready(retained_metrics) else 'bloquee'),flush=True)
-        del mesh
-        if a.cycles and run>=a.cycles:break
-        # Only the acquisition clock backs off on network failure; local
-        # training continues after a short cooldown with its normal workload.
-        deadline=time.monotonic()+a.pause
-        print(f'Prochain cycle dans {a.pause} s ; collecte {status}.',flush=True)
-        while time.monotonic()<deadline:
-            if mobile_stop_requested():
-                print('ColorShift Mobile : arrêt après sauvegarde.',flush=True)
+    validation_cache=None
+    with Collector(a.budget) as collector:
+        while not a.cycles or run<a.cycles:
+            if not wait_for_mobile_resume():
+                print('ColorShift Mobile : arrêt demandé, poids sauvegardés conservés.',flush=True)
                 return 130
-            dashboard(sync=False,phase='BETWEEN_CYCLES',wait_seconds=max(0,math.ceil(deadline-time.monotonic())),
-                      collection_retry_seconds=max(0,math.ceil(next_collection_at-time.monotonic())))
-            time.sleep(min(2,max(0,deadline-time.monotonic())))
+            if shutil.disk_usage(WEIGHTS).free<MIN_FREE:dashboard(force=True,status='DISK_LOW',phase='FINISHED');return 2
+            dashboard(sync=False,status='RUNNING',phase='CORPUS',cycle=cycle+1,batch=0,batches=0,wait_seconds=0,
+                      collection_candidates_done=0,collection_candidates_total=0,collection_accepted=0)
+            # Read only fully committed reference records. The CPU collector owns all writes.
+            rows=valid_records(read_state())
+            status='LOCAL_REHEARSAL'
+            try:
+                progress=json.loads(COLLECTION_STATUS.read_text(encoding='utf-8'))
+                if progress.get('run_id')==os.environ.get('CS_WORKER_RUN_ID','') and collector.proc.poll() is None:
+                    status=progress.get('status','LOCAL_REHEARSAL')
+            except (OSError,ValueError,AttributeError):pass
+            print(f'Collecte CPU parallele : {status} ; {len(rows)} photos locales.',flush=True)
+            if mobile_stop_requested():return 130
+            rows=attach_labels(rows,ANGLE_LABELS)
+            labelled_train=sum(angle(r) is not None and r['split']=='train' for r in rows)
+            labelled_val=sum(angle(r) is not None and r['split']=='validation' for r in rows)
+            print(f'Angles reels annotes : {labelled_train} TRAIN / {labelled_val} VALIDATION.',flush=True)
+            cycle+=1;run+=1;rng=random.Random(731+cycle)
+            hidden=exercises(rows,'train',731+cycle,20,False)
+            visible=self_exercises(rows,'train',901+cycle,32,rotate=True)
+            oriented=self_exercises([r for r in rows if valid_index(training_label(r))],'train',1101+cycle,24)
+            # Oriented pool is separate from the broad rotating appearance pool.
+            # Reserve a separate pool for real supervised angle targets.
+            annotated=list({ex[1]['sha256']:ex for ex in oriented+visible+hidden if valid_index(training_label(ex[1]))}.values())
+            rng.shuffle(annotated)
+            annotated.sort(key=lambda ex:valid_index(ex[1].get('angle_index')),reverse=True)
+            unknown=[ex for ex in visible if not valid_index(training_label(ex[1]))]
+            print(f'Supervision reelle : {len(annotated)} exercices avec angle manuel ou indice de titre ; {len(unknown)} reconstructions sans angle.',flush=True)
+            real_schedule=[]
+            for k in range(max(len(annotated),len(unknown))):
+                if k<len(annotated):real_schedule.append(annotated[k])
+                if k<len(unknown):real_schedule.append(unknown[k])
+            tr=real_schedule
+            val=exercises(rows,'validation',519,12,False)
+            print(f'References coherentes : {len(hidden)} exercices reels multi-vues TRAIN / {len(val)} VALIDATION ; {len(visible)} reconstructions visibles.',flush=True)
+            dashboard(dataset='COLORSHIFT_WEAK_REAL',photo_architecture='POSE_PROGRESSIVE_2048',focus='photo',stage='photo',cycle=cycle,phase='TRAINING',weak_photos=len(rows),weak_validation=sum(r['split']=='validation' for r in rows),weak_test=sum(r['split']=='test' for r in rows),weak_models=len({r['group'] for r in rows}),collection_status=status,collection_retry_seconds=0)
+            # Compare on the same held-out exercises each cycle, independently of mesh.
+            best_path=WEIGHTS/'photo.pt'
+            previous=None;cached=False
+            # Re-evaluate only if the validation inputs or retained checkpoint change.
+            fingerprint=tuple((tuple((r['sha256'],r.get('weak_mask_sha256'),r.get('angle_index')) for r in refs),
+                                target['sha256'],target.get('weak_mask_sha256'),target.get('angle_index'),held)
+                               for refs,target,held in val)
+            if best_path.is_file():
+                st=best_path.stat();key=(fingerprint,st.st_size,st.st_mtime_ns)
+                if validation_cache is not None and validation_cache[0]==key:
+                    previous=validation_cache[1];cached=True
+                else:
+                    dashboard(sync=False,phase='VALIDATION')
+                    best,_=load_photo(best_path,ds,device);previous=evaluate(best,manifest,prior['validation'],val,device,perceptual);del best
+            model.train();tasks=prior['train'].copy();rng.shuffle(tasks)
+            # One real step for one calibrated step; no artificial fixed 20-photo limit.
+            real_pool_size=len(annotated)+len(unknown)
+            steps=64 if not tr else max(64,2*real_pool_size)
+            # Prefer actual high-resolution targets in the real-photo exercises.
+            # The exercise selectors already prioritize ordinary vehicles and native detail.
+            dashboard(sync=False,phase='TRAINING',batch=0,batches=steps)
+            for i in range(steps):
+                opt.zero_grad(set_to_none=True)
+                hr_level=0
+                if tr and i%2==0:
+                    ex=real_schedule[(i//2)%len(real_schedule)]
+                    loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng);hr_level=m['hr_level'];kind='apparence sans pose (tete separee)' if m.get('unposed') else 'photo reelle avec angle' 
+                else:
+                    synthetic_index=i//2 if tr else i
+                    row=tasks[synthetic_index%len(tasks)]
+                    refs,poses,cam,target=calibrated(manifest,row,rng,device,unknown_refs=(synthetic_index%2==0),extra_target=True)
+                    local_indices=(cam[0,:,None]-cameras(device)[None]).square().sum(-1).argmin(-1)
+                    indices=torch.tensor([LABEL_VIEWS.index(VIEWS20[int(k)]) for k in local_indices],device=device)
+                    logits=model.classify_angle(torch.stack([reference(t) for t in target]))
+                    import numpy as np
+                    occupancy=torch.from_numpy(np.load(safe_path(manifest.parent,row['occupancy']),allow_pickle=False)).float()[None].to(device)
+                    outputs,geom=model.forward_with_geometry(refs,cam,poses,occupancy)
+                    pred=outputs[0]
+                    loss=appearance(pred,target)+4*calibrated_geometry_loss(pred,target)+3*geom+.25*F.cross_entropy(logits,indices);kind='volume + 3 angles calibres'
+                if not torch.isfinite(loss):raise ValueError('Nonfinite V5 loss')
+                loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step()
+                if hr_level:
+                    model.hr_steps[:hr_level]+=1;model.joint_hr_steps[:hr_level]+=1
+                print(f'Photo V6 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {float(loss.detach()):.4f}',flush=True)
+                dashboard(batch=i+1,batches=steps,train_loss=float(loss.detach()),collection_retry_seconds=0)
+            dashboard(phase='VALIDATION')
+            metrics=evaluate(model,manifest,prior['validation'],val,device,perceptual)
+            checkpoint(WEIGHTS/'working.pt',model,ds,cycle,metrics)
+            accepted=previous is None or (ready(metrics) and not ready(previous)) or (ready(metrics)==ready(previous) and objective(metrics)<objective(previous))
+            if accepted:checkpoint(best_path,model,ds,cycle,metrics)
+            elif best_path.is_file() and not cached:
+                best,old_cycle=load_photo(best_path,ds,device)
+                checkpoint(best_path,best,ds,old_cycle,previous);del best
+            if best_path.is_file():
+                st=best_path.stat();validation_cache=((fingerprint,st.st_size,st.st_mtime_ns),metrics if accepted else previous)
+            # Preview current candidate even if not promoted. Never send collapsed
+            # views to geometry, including the diagnostic gallery.
+            mesh=None
+            retained_metrics=metrics if accepted else previous
+            # Continue adapting the retained Photo checkpoint even if a later candidate is rejected.
+            retained=model if accepted else None
+            if ready(retained_metrics):
+                if retained is None:retained,_=load_photo(best_path,ds,device)
+                photo_cycle=int(torch.load(best_path,map_location='cpu',weights_only=True)['cycle'])
+                mesh=MeshV3(view_count=9).to(device)
+                mesh_path=WEIGHTS/'mesh9.pt'
+                mesh_work=WEIGHTS/'mesh9-working.pt'
+                resume=mesh_work if mesh_work.is_file() else mesh_path
+                if resume.is_file():
+                    c=torch.load(resume,map_location='cpu',weights_only=True)
+                    if c.get('dataset')==ds:mesh.load_state_dict(c['weights'])
+                loader=DataLoader(Vehicles9(manifest,data['samples'],'train'),batch_size=1,shuffle=True)
+                # Calibrated prior only: no unverified real target occupancy.
+                dashboard(stage='mesh',focus='both',phase='TRAINING')
+                score(mesh,loader,'mesh','cuda',optim=torch.optim.AdamW(mesh.parameters(),lr=1e-4))
+                # Adapt only on generated batches passing the same per-vehicle gate.
+                from cs_models import mesh_loss
+                mesh.train();mopt=torch.optim.AdamW(mesh.parameters(),lr=5e-5);used=0
+                for refs,poses,_,vox in loader:
+                    views=all_views(retained,refs.to(device),poses.to(device),resolution=256)
+                    if not view_quality(views[0])['passed']:continue
+                    mopt.zero_grad(set_to_none=True);l=mesh_loss(mesh(views),vox.to(device));l.backward();mopt.step();used+=1
+                # Measure generated-view geometry on untouched procedural validation.
+                mesh.eval();values=[]
+                with torch.no_grad():
+                    for refs,poses,_,vox in DataLoader(Vehicles9(manifest,data['samples'],'validation'),batch_size=1):
+                        v=all_views(retained,refs.to(device),poses.to(device),resolution=256)
+                        if not view_quality(v[0])['passed']:continue
+                        p=mesh(v).sigmoid().cpu()>.5;t=vox>.5
+                        values.append(float((p&t).sum()/(p|t).sum().clamp_min(1)))
+                candidate_mesh=dict(metrics_version=METRICS_VERSION,version=VERSION,dataset=ds,stage='mesh',origin='COLORSHIFT_RANDOM_INIT',weights=clone(mesh),photo_cycle=photo_cycle,validation_iou=sum(values)/len(values) if values else 0.)
+                atomic_torch(mesh_work,candidate_mesh)
+                if used and len(values)>=4 and candidate_mesh['validation_iou']>=.60:
+                    previous_mesh=torch.load(mesh_path,map_location='cpu',weights_only=True) if mesh_path.is_file() else {}
+                    if previous_mesh.get('metrics_version')!=METRICS_VERSION or previous_mesh.get('photo_cycle')!=photo_cycle or candidate_mesh['validation_iou']>=previous_mesh.get('validation_iou',0):atomic_torch(mesh_path,candidate_mesh)
+                    else:mesh.load_state_dict(previous_mesh['weights'])
+                else:mesh=None
+                if retained is not model:
+                    # Gallery shows the current photo candidate; a different retained
+                    # photo cycle must not be presented as its matching reconstruction.
+                    mesh=None
+                del retained
+            save(WEIGHTS/'report.json',dict(version=VERSION,cycle=cycle,metrics=metrics,accepted=accepted,photo_ready=ready(retained_metrics),candidate_photo_ready=ready(metrics),qualified=False))
+            choice_path=ROOT/'local'/'mobile'/'preview-choice.json'
+            result_path=ROOT/'local'/'mobile'/'preview-result.json'
+            request=read_choice(choice_path)
+            previous_choice=read_choice(result_path)
+            ex,choice=choose_preview(rows,val,tr,request,previous_choice,cycle)
+            caption='Cycle '+str(cycle)+' — '+('Candidat retenu' if accepted else 'Candidat non retenu')+' — '+('Validation globale Photo franchie' if ready(metrics) else 'Validation globale Photo NON FRANCHIE')+' — '+('3D en adaptation' if mesh is not None else '3D suspendue')+' — Aperçu de diagnostic, hors score global'
+            if preview(model,mesh,ex,manifest,prior['validation'][0],device,caption):
+                result_path.parent.mkdir(parents=True,exist_ok=True)
+                save(result_path,{**choice,'cycle':cycle})
+
+            dashboard(force=True,phase='CYCLE_DONE',stage='photo',decision='ACCEPTED' if accepted else 'REJECTED',validation_loss=objective(metrics),photo_heldout=metrics['heldout_loss'],photo_diversity=metrics['diversity'],photo_detail=metrics['detail'],photo_heldout_groups=metrics['heldout_groups'],photo_hr_2k_steps=metrics['hr_2k_steps'],photo_hr_val_count=metrics['hr_val_count'],photo_pose_accuracy=metrics['pose_accuracy'],photo_real_angle_count=metrics['real_angle_count'],photo_real_angle_accuracy=metrics['real_angle_accuracy'],photo_hr_loss=metrics['hr_loss'],photo_hr_baseline=metrics['hr_baseline'],photo_gate='PASSED' if ready(retained_metrics) else 'BLOCKED')
+            print('Validation Photo V6 2K : '+str(metrics)+' | 3D '+('autorisee' if ready(retained_metrics) else 'bloquee'),flush=True)
+            del mesh
+            if a.cycles and run>=a.cycles:break
+            # No mandatory idle time; optional --pause remains available.
+            deadline=time.monotonic()+a.pause
+            if a.pause:print(f'Prochain cycle dans {a.pause} s ; collecte {status}.',flush=True)
+            while time.monotonic()<deadline:
+                if mobile_stop_requested():
+                    print('ColorShift Mobile : arrêt après sauvegarde.',flush=True)
+                    return 130
+                dashboard(sync=False,phase='BETWEEN_CYCLES',wait_seconds=max(0,math.ceil(deadline-time.monotonic())),
+                          collection_retry_seconds=0)
+                time.sleep(min(2,max(0,deadline-time.monotonic())))
     dashboard(force=True,status='COMPLETE',phase='FINISHED');return 0
 if __name__=='__main__':raise SystemExit(main())
