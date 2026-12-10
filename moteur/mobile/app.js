@@ -7,7 +7,7 @@ function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefi
 function showLogin(){signedIn=false;$('workspace').hidden=true;$('login').hidden=false;$('connection').textContent='Connexion requise';$('ref-list').replaceChildren();snapshot=null;gallerySnapshot=null;$('view-grid').replaceChildren()}
 async function request(path,data){
     const res=await fetch(path,{credentials:'same-origin',cache:'no-store',...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-CS-Request':'1'},body:JSON.stringify(data)})});
-    if(res.status===401){showLogin();throw Error('Connexion requise ou code incorrect')}
+    if(res.status===401){showLogin();throw Error(path==='/api/login'?'Code incorrect':'Connexion requise')}
     const out=await res.json();if(!res.ok)throw Error(out.error||'Erreur '+res.status);return out
 }
 function showWorkspace(){signedIn=true;$('login').hidden=true;$('workspace').hidden=false;$('connection').textContent='PC accessible'}
