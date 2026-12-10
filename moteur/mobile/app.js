@@ -55,8 +55,8 @@ function renderMetrics(s){
     const d=s.data||{},m=s.metrics||{},root=$('metrics');
     const expanded=new Set([...root.querySelectorAll('details[open]')].map(e=>e.dataset.section));
     root.replaceChildren();
-    // These are the experimental Photo V11 gates, not a percent-complete estimate.
-    const current=m.metrics_version===11;
+    // These are the experimental Photo V12 gates, not a percent-complete estimate.
+    const current=m.metrics_version===12;
     const valid=v=>typeof v==='number'&&Number.isFinite(v);
     function group(name,description,collapse=false){
         const el=node(collapse?'details':'section',undefined,'metric-section');
@@ -70,7 +70,7 @@ function renderMetrics(s){
         const head=node('div',undefined,'metric-heading');head.append(node('span',label),node('strong',displayMetric(value,format)));el.append(head);
         if(target){
             const measured=valid(value)&&pass!==null;
-            const state=!current?'Seuil V11 indicatif':!measured?'À mesurer':pass?'Objectif atteint':'À améliorer';
+            const state=!current?'Seuil V12 indicatif':!measured?'À mesurer':pass?'Objectif atteint':'À améliorer';
             const line=node('div',undefined,'metric-target');
             line.append(node('span',target),node('span',state,'metric-state '+(!current||!measured?'neutral':pass?'met':'unmet')));el.append(line)
         }
@@ -85,7 +85,7 @@ function renderMetrics(s){
     const overview=group('État de la qualité',s.report_cycle?'Mesures du candidat au cycle '+s.report_cycle+' · critères expérimentaux V'+(m.metrics_version??'—'):'Aucun rapport de validation disponible.');
     overview.append(node('p',s.photo_ready?'Photo retenue : autorisation de la phase 3D':'Photo retenue : passage à la 3D bloqué','quality-headline'));
     if(s.candidate_photo_ready===true||s.candidate_photo_ready===false)overview.append(node('p',s.candidate_photo_ready?'Dernier candidat : critères franchis.':'Dernier candidat : critères non franchis.','muted'));
-    if(!current)overview.append(node('p','Les seuils affichés sont ceux de V11 ; les anciennes mesures ne sont pas déclarées conformes.','muted'));
+    if(!current)overview.append(node('p','Les seuils affichés sont ceux de V12 ; les anciennes mesures ne sont pas déclarées conformes.','muted'));
     if(current){
         const geometryOK=valid(m.gallery_order)&&m.gallery_order>=.8&&valid(m.gallery_iou)&&m.gallery_iou>=.65&&valid(m.top_iou)&&m.top_iou>=.6;
         if(geometryOK)overview.append(node('p','Géométrie fictive : les trois objectifs principaux sont atteints.','quality-note'));
@@ -95,6 +95,7 @@ function renderMetrics(s){
     overview.append(node('p','Aucun score global d’apprentissage : chaque critère est indépendant. Une bonne géométrie fictive ne garantit pas une bonne photo réelle.','muted'));
     const photo=group('1. Qualité des voitures réelles','Priorité : reconnaître fidèlement le véhicule, sans flou ni vues répétées.');
     min(photo,'Galeries réelles conformes','passed_fraction',.8,'percent','Part des exercices dont la galerie entière passe les contrôles de netteté, cadrage et diversité.');
+    min(photo,'Galeries sans fragmentation','intact_gallery_fraction',.8,'percent','Part des galeries dont les neuf silhouettes comportent au moins 90 % de leur surface visible dans une même composante. Ce contrôle ne garantit pas la fidélité au modèle.');
     min(photo,'Netteté des détails','detail',.015,'number','Contraste des détails à l’intérieur de la carrosserie. Plus haut est préférable.');
     const texture=m.texture_ratio;row(photo,'Fidélité des textures',texture,'percent','Rapport entre les détails de la sortie et de la référence sur leur zone commune. 100 % signifie une énergie de détail comparable, pas une photo parfaite.','Objectif : 50 à 200 %',valid(texture)?texture>=.5&&texture<=2:null);
     max(photo,'Erreur photographique','heldout_loss',.85,'number','Erreur sur les références réelles cachées. Plus bas est préférable ; ce n’est pas un pourcentage.');
