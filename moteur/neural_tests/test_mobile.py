@@ -176,3 +176,22 @@ class MobileTests(unittest.TestCase):
         self.assertNotIn('run_id',self.store.status()['collection'])
         (self.local/'worker.json').unlink()
         self.assertEqual(self.store.status()['collection'],{})
+    def test_reference_pilot_is_authenticated_and_read_only(self):
+        from cs_reference_pilot import MODEL,REVISION
+        row=self.store.records()['commons-123'];row['weak_mask_sha256']='b'*64
+        atomic_json(self.local/'v4-auto'/'collection.json',{'records':[row]})
+        item=dict(id=row['id'],sha256=row['sha256'],mask_sha256=row['weak_mask_sha256'],decision='accepted',angle=16,reason='complete')
+        atomic_json(self.local/'mobile'/'reference-pilot.json',dict(schema=1,model=MODEL,revision=REVISION,phase='READY',selection=[item],items=[item]))
+        self.assertEqual(self.req('/api/reference-pilot')[0],401)
+        cookie=self.login()
+        code,_,body=self.req('/api/reference-pilot',cookie=cookie)
+        self.assertEqual(code,200)
+        result=json.loads(body)
+        self.assertEqual(result['items'][0]['angle'],16)
+        self.assertEqual(result['items'][0]['manual_decision'],'pending')
+        self.assertFalse(self.store.reviews.exists())
+        self.assertFalse(self.store.angle_labels.exists())
+        self.assertEqual(self.store.reference_list(mode='angles')['total'],1)
+        row['weak_mask_sha256']='c'*64
+        atomic_json(self.local/'v4-auto'/'collection.json',{'records':[row]})
+        self.assertEqual(self.store.reference_pilot()['items'],[])
