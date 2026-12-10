@@ -325,7 +325,7 @@ def main():
         request=read_choice(choice_path)
         previous_choice=read_choice(result_path)
         ex,choice=choose_preview(rows,val,tr,request,previous_choice,cycle)
-        caption='Cycle '+str(cycle)+' — '+('Photo validee experimentalement' if ready(metrics) else 'Photo NON VALIDEE')+' — '+('3D en adaptation' if mesh is not None else '3D suspendue')+' — Aperçu de diagnostic, hors score global'
+        caption='Cycle '+str(cycle)+' — '+('Candidat retenu' if accepted else 'Candidat non retenu')+' — '+('Validation globale Photo franchie' if ready(metrics) else 'Validation globale Photo NON FRANCHIE')+' — '+('3D en adaptation' if mesh is not None else '3D suspendue')+' — Aperçu de diagnostic, hors score global'
         if preview(model,mesh,ex,manifest,prior['validation'][0],device,caption):
             result_path.parent.mkdir(parents=True,exist_ok=True)
             save(result_path,{**choice,'cycle':cycle})
