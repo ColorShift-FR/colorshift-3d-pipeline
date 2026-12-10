@@ -4,7 +4,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from scipy.ndimage import binary_dilation,binary_erosion
-from cs_synthetic import geometry,render,FAMILIES
+from cs_synthetic import geometry,render,FAMILIES,PALETTE
 from photo.views9 import VIEWS9
 from cs_models import mesh_loss
 
@@ -27,11 +27,16 @@ def sample(folder,index,validation=False):
     except (OSError,ValueError,KeyError):pass
     lab=geometry(FAMILIES[index%len(FAMILIES)],seed,grid_size=GRID,rich=True)
     vox=lab>0
-    views=np.stack([np.asarray(render(lab,a,e,size=64)) for a,e in VIEWS9])
+    palette=PALETTE.copy();rng=np.random.default_rng(seed+3000000)
+    palette[1]=rng.choice([[28,30,34],[190,193,196],[236,237,230],[45,65,112],[128,23,28],[76,78,82],[63,92,68],[165,135,90]])
+    views=np.stack([np.asarray(render(lab,a,e,size=128,palette=palette)) for a,e in VIEWS9])
     temp=path.with_suffix('.tmp')
     with temp.open('wb') as f:np.savez_compressed(f,occupancy=vox,views=views)
     temp.replace(path)
     return views,vox
+
+def cached_designs(folder):
+    return sorted(int(p.stem)-100000 for p in Path(folder).glob('*.npz') if p.stem.isdigit() and 100000<=int(p.stem)<100000+TRAIN_DESIGNS)
 
 def inputs(views,device):
     a=views.astype(np.float32)/255
@@ -75,3 +80,17 @@ def validate_fine(model,folder,device):
         pred=model.fine_forward(inputs(views,device),xyz)>0;truth=truth>.5
         scores.append(float((pred&truth).sum()/(pred|truth).sum().clamp_min(1)))
     return sum(scores)/len(scores)
+
+def photo_exercise(folder,index,rng,device,unknown_refs=False):
+    from photo.data_v5 import reference
+    from cs_v4_models import pose_features
+    from photo.views9 import cameras9
+    views,vox=sample(folder,index)
+    all_images=inputs(views,device)[0]
+    targets=[rng.choice([0,4]),rng.choice([2,6]),rng.choice([1,3,5,7,8])]
+    rng.shuffle(targets)
+    others=[i for i in range(9) if i not in targets]
+    refs=rng.sample(others,rng.choice([2,4]))
+    images=torch.stack([reference(all_images[i]) for i in refs])[None]
+    poses=torch.stack([pose_features(None,True) if unknown_refs else pose_features(VIEWS9[i]) for i in refs])[None].to(device)
+    return images,poses,cameras9(device)[targets][None],all_images[targets],torch.from_numpy(vox.astype(np.float32))[None].to(device)
