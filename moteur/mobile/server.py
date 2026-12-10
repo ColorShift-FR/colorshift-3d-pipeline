@@ -116,7 +116,7 @@ class Store:
             if not row or row.get('sha256')!=item.get('sha256') or row.get('weak_mask_sha256')!=item.get('mask_sha256'):continue
             if self.decision(row['id']).get('decision')=='rejected':continue
             items.append({**{k:item.get(k) for k in ('id','decision','reason','angle','candidate_angle','mirror_agrees','angle_margin','quality_margin')},'group':row.get('group',''),'title':row.get('title',''),'manual_angle':read_label(self.angle_labels,row),'manual_decision':self.decision(row['id']).get('decision','pending')})
-        return {'phase':d.get('phase','NOT_STARTED'),'error':d.get('error'),'total':min(PILOT_LIMIT,len(d.get('selection',[]))),'items':items,'angle_options':angle_options()}
+        return {'phase':d.get('phase','NOT_STARTED'),'error':d.get('error'),'failed_phase':d.get('failed_phase'),'files_done':d.get('files_done',0),'current_file':d.get('current_file',''),'updated':d.get('updated'),'total':min(PILOT_LIMIT,len(d.get('selection',[]))),'items':items,'angle_options':angle_options()}
     def reference_list(self,offset=0,limit=20,mode='pending'):
         rows=[]
         for ident,r in reversed(list(self.records().items())):
