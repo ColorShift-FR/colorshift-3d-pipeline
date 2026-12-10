@@ -47,8 +47,8 @@ function renderMetrics(s){
     const d=s.data||{},m=s.metrics||{},root=$('metrics');
     const expanded=new Set([...root.querySelectorAll('details[open]')].map(e=>e.dataset.section));
     root.replaceChildren();
-    // These are the experimental Photo V9 gates, not a percent-complete estimate.
-    const current=m.metrics_version===9;
+    // These are the experimental Photo V10 gates, not a percent-complete estimate.
+    const current=m.metrics_version===10;
     const valid=v=>typeof v==='number'&&Number.isFinite(v);
     function group(name,description,collapse=false){
         const el=node(collapse?'details':'section',undefined,'metric-section');
@@ -62,7 +62,7 @@ function renderMetrics(s){
         const head=node('div',undefined,'metric-heading');head.append(node('span',label),node('strong',displayMetric(value,format)));el.append(head);
         if(target){
             const measured=valid(value)&&pass!==null;
-            const state=!current?'Seuil V9 indicatif':!measured?'À mesurer':pass?'Objectif atteint':'À améliorer';
+            const state=!current?'Seuil V10 indicatif':!measured?'À mesurer':pass?'Objectif atteint':'À améliorer';
             const line=node('div',undefined,'metric-target');
             line.append(node('span',target),node('span',state,'metric-state '+(!current||!measured?'neutral':pass?'met':'unmet')));el.append(line)
         }
@@ -77,7 +77,7 @@ function renderMetrics(s){
     const overview=group('État de la qualité',s.report_cycle?'Mesures du candidat au cycle '+s.report_cycle+' · critères expérimentaux V'+(m.metrics_version??'—'):'Aucun rapport de validation disponible.');
     overview.append(node('p',s.photo_ready?'Photo retenue : autorisation de la phase 3D':'Photo retenue : passage à la 3D bloqué','quality-headline'));
     if(s.candidate_photo_ready===true||s.candidate_photo_ready===false)overview.append(node('p',s.candidate_photo_ready?'Dernier candidat : critères franchis.':'Dernier candidat : critères non franchis.','muted'));
-    if(!current)overview.append(node('p','Les seuils affichés sont ceux de V9 ; les anciennes mesures ne sont pas déclarées conformes.','muted'));
+    if(!current)overview.append(node('p','Les seuils affichés sont ceux de V10 ; les anciennes mesures ne sont pas déclarées conformes.','muted'));
     if(current){
         const geometryOK=valid(m.gallery_order)&&m.gallery_order>=.8&&valid(m.gallery_iou)&&m.gallery_iou>=.65&&valid(m.top_iou)&&m.top_iou>=.6;
         if(geometryOK)overview.append(node('p','Géométrie fictive : les trois objectifs principaux sont atteints.','quality-note'));
@@ -104,8 +104,8 @@ function renderMetrics(s){
     min(geo,'Angles calibrés','pose_accuracy',.8,'percent','Vérifie que deux angles connus ne sont pas intervertis.');
     min(geo,'Comparaisons calibrées','pose_count',4,'count','Nombre de comparaisons utilisables.');
     const hr=group('4. Résolution 2K','Le raffinement augmente les pixels et apprend les détails ; il ne corrige pas à lui seul une mauvaise perspective.');
-    min(hr,'Exercices 2K cumulés','hr_2k_steps',20,'count','Nombre de mises à jour du dernier étage 2048 px. Ce n’est pas un nombre de photos réussies.');
-    min(hr,'Cibles 2K évaluées','hr_val_count',2,'count','Photographies natives 2K cachées utilisées pour mesurer le raffinement.');
+    min(hr,'Exercices 2K cumulés','hr_2k_steps',20,'count','Nombre cumulé de mises à jour du dernier étage 2048 px. Les nouveaux exercices nécessitent un angle manuel ; ce n’est pas un nombre de photos réussies.');
+    min(hr,'Cibles 2K évaluées','hr_val_count',2,'count','Photographies natives 2K cachées avec un angle annoté, utilisées pour mesurer le raffinement.');
     min(hr,'Familles 2K évaluées','hr_val_groups',2,'count','Familles indépendantes évaluées en 2K.');
     row(hr,'Erreur de raffinement 2K',m.hr_loss,'number','Plus bas est préférable. Le modèle doit faire mieux que l’agrandissement sans apprentissage.',valid(m.hr_baseline)?'Interpolation seule : '+displayMetric(m.hr_baseline):'Comparaison à l’interpolation non mesurée',valid(m.hr_loss)&&valid(m.hr_baseline)?m.hr_loss<m.hr_baseline:null);
     const extra=group('5. Autres contrôles avant la 3D','Critères complémentaires de la porte Photo.',true);
