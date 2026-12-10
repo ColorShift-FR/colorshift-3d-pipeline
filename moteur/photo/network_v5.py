@@ -104,8 +104,11 @@ class PhotoV5(nn.Module):
         a=a*(.20+.80*geom)
         return (torch.cat([raw[:,:3].sigmoid()*a,a],1)*2-1).reshape(b,n,4,resolution,resolution)
     def geometry_loss(self,refs,refposes,occupancy):
-        maps,_,_,_=self.encode(refs,refposes)
-        return self.geometry.occupancy_loss(maps,occupancy)
+        maps,_,_,volume=self.encode(refs,refposes)
+        direct=self.geometry.occupancy_loss(maps,occupancy,volume)
+        reflected,_,_,mirror_volume=self.encode(refs.flip(-1),reflect_pose(refposes))
+        # Original voxel layout is x,y,z: reflection reverses y.
+        return .5*(direct+self.geometry.occupancy_loss(reflected,occupancy.flip(2),mirror_volume))
     def forward(self,refs,poses,refposes,resolution=256):
         # Right-hand views share the left-hand decoder through reflected inputs.
         # Actual right-side evidence remains in the input; no image is pasted.
