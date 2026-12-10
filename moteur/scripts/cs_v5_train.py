@@ -434,7 +434,7 @@ def main():
     turbo=AdaptiveBatch(device,max_batch=env_int('COLORSHIFT_PHOTO_BATCH',4,1,4),start=2)
     workers,depth=loader_settings()
     print(f'Turbo V16 : {workers} lecteurs CPU, file {depth}, lot Photo maximum {turbo.cap}.',flush=True)
-    with Collector(a.budget) as collector, TeacherWorker(), PilotWorker():
+    with Collector(a.budget) as collector, TeacherWorker() as teachers, PilotWorker() as pilot:
         while not a.cycles or run<a.cycles:
             if not wait_for_mobile_resume():
                 print('ColorShift Mobile : arrêt demandé, poids sauvegardés conservés.',flush=True)
@@ -459,6 +459,7 @@ def main():
             except (OSError,ValueError,AttributeError):pass
             print(f'Collecte CPU parallele : {status} ; {len(rows)} photos locales.',flush=True)
             if mobile_stop_requested():return 130
+            pilot.observe_rows(rows);pilot.ensure();teachers.ensure()
             rows=attach_labels(rows,ANGLE_LABELS)
             labelled_train=sum(angle(r) is not None and r['split']=='train' for r in rows)
             labelled_val=sum(angle(r) is not None and r['split']=='validation' for r in rows)
@@ -479,6 +480,7 @@ def main():
                 if k<len(annotated):real_schedule.append(annotated[k])
                 if k<len(unknown):real_schedule.append(unknown[k])
             tr=real_schedule
+            teachers.prioritize(real_schedule)
             val=exercises(rows,'validation',519,12,False)
             observed_val=self_exercises([r for r in rows if r.get('weak_mask_quality',{}).get('target_resolution',256)>=512],'validation',521,8)
             print(f'References coherentes : {len(hidden)} exercices reels multi-vues TRAIN / {len(val)} VALIDATION ; {len(visible)} reconstructions visibles.',flush=True)
