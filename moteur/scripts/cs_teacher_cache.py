@@ -96,24 +96,38 @@ def run():
         depth_processor=AutoImageProcessor.from_pretrained(DEPTH,revision=DEPTH_REV,trust_remote_code=False)
         depth=AutoModelForDepthEstimation.from_pretrained(DEPTH,revision=DEPTH_REV,trust_remote_code=False,use_safetensors=True).eval()
         print('Professeurs : deux modeles charges, analyse locale.',flush=True)
-        rows=[];next_scan=0.;failed=set()
+        rows={};next_scan=0.;failed=set();cursor=0
         mean=torch.tensor([.485,.456,.406])[None,:,None,None];std=torch.tensor([.229,.224,.225])[None,:,None,None]
         while not stop.is_set():
             if paused():status('PAUSED');stop.wait(3);continue
             if shutil.disk_usage(CACHE).free<MIN_FREE:status('DISK_LOW');stop.wait(60);continue
-            if time.monotonic()>=next_scan:
-                status('SCANNING')
-                rows=[r for r in valid_records(read_state()) if r['split']=='train' and target_path(r) is not None]
-                next_scan=time.monotonic()+120;failed.clear()
-            pending=[r for r in rows if not target_path(r).is_file() and r['id'] not in failed]
-            count=sum(target_path(r).is_file() for r in rows)
+            rank={}
             try:
                 priority=json.loads((CACHE/'priority.json').read_text(encoding='utf-8')).get('ids',[])
                 rank={ident:i for i,ident in enumerate(priority)}
-                pending.sort(key=lambda r:rank.get(r['id'],len(rank)))
             except (OSError,ValueError,TypeError,AttributeError):pass
+            if time.monotonic()>=next_scan:
+                status('SCANNING')
+                state=read_state()
+                raw=[r for r in state['records'] if r.get('split')=='train']
+                live={r.get('id'):r for r in raw}
+                # Verify current targets first, then a rotating bounded slice.
+                # All records still pass the original hash/licence/manual checks.
+                chosen=[live[i] for i in rank if i in live]
+                if raw:
+                    chosen.extend(raw[(cursor+i)%len(raw)] for i in range(min(128,len(raw))))
+                    cursor=(cursor+128)%len(raw)
+                unique={r['id']:r for r in chosen if 'id' in r}
+                for ident in unique:rows.pop(ident,None)
+                rows={i:r for i,r in rows.items() if i in live and live[i].get('weak_mask_sha256')==r.get('weak_mask_sha256')}
+                for r in valid_records({**state,'records':list(unique.values())}):
+                    if target_path(r) is not None:rows[r['id']]=r
+                next_scan=time.monotonic()+30;failed.clear()
+            pending=[r for r in rows.values() if not target_path(r).is_file() and r['id'] not in failed]
+            count=sum(target_path(r).is_file() for r in rows.values())
+            pending.sort(key=lambda r:rank.get(r['id'],len(rank)))
             status('ANALYSING' if pending else 'READY',count)
-            if not pending:stop.wait(30);continue
+            if not pending:stop.wait(5);continue
             for row in pending[:16]:
                 if stop.is_set() or paused():break
                 try:
