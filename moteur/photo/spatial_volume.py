@@ -41,8 +41,8 @@ class SpatialVolume(nn.Module):
         coverage=w.sum(2).clamp(0,1)
         features=(sample[:,:16]*w).sum(2)
         return self.features(torch.cat((features,coverage),1)),coverage.reshape(b,n,1,size,size)
-    def occupancy_loss(self,maps,occupancy):
-        logits=self(maps)[:,16:17]
+    def occupancy_loss(self,maps,occupancy,volume=None):
+        logits=(self(maps) if volume is None else volume)[:,16:17]
         target=F.interpolate(occupancy[:,None].permute(0,1,4,3,2).float(),size=(16,16,16),mode='area')
         prob=logits.sigmoid()
         return F.binary_cross_entropy_with_logits(logits,target)+1-(2*(prob*target).sum()+1)/(prob.sum()+target.sum()+1)
