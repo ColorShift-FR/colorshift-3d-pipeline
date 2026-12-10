@@ -9,6 +9,8 @@ from model3d.network import MeshV3
 from cs_v4_train import clone
 from cs_optim_state import pack_optim,restore_optim
 from train_colorshift import atomic_torch
+from cs_turbo import AdaptiveBatch,Prefetch,env_int,move
+import time
 
 def calibrated_sample(root,row,device):
     views=torch.stack([image_tensor(safe_path(root,row['images'][VIEWS.index(v)])) for v in VIEWS9])[None].to(device)
@@ -48,14 +50,27 @@ def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=Non
             del c
     model.train()
     count=min(budget,len(train))
-    for k in range(count):
-        row=train[(seen+k)%len(train)]
-        views,vox=calibrated_sample(manifest.parent,row,device)
-        opt.zero_grad(set_to_none=True)
-        loss=mesh_loss(model(views),vox)
+    turbo=AdaptiveBatch(device,max_batch=env_int('COLORSHIFT_MESH_BATCH',8,1,8),start=2)
+    tasks=[train[(seen+k)%len(train)] for k in range(count)]
+    start=time.perf_counter();done=0
+    def backward(part):
+        views=move(torch.cat([x[0] for x in part]),device)
+        vox=move(torch.cat([x[1] for x in part]),device)
+        pred=model(views)
+        # Keep each car's own foreground weighting and overlap loss.
+        losses=[mesh_loss(p[None],t[None]) for p,t in zip(pred,vox)]
+        loss=torch.stack(losses).mean()
         if not torch.isfinite(loss):raise ValueError('Nonfinite calibrated 3D loss')
-        loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step()
-        if progress:progress(k+1,count)
+        loss.backward()
+        return [float(v.detach()) for v in losses]
+    with Prefetch(tasks,lambda row:calibrated_sample(manifest.parent,row,'cpu'),workers=2,depth=8) as loader:
+        while done<count:
+            n=min(turbo.limit(),count-done)
+            turbo.run(loader.take(n),opt,backward,model.parameters());done+=n
+            if progress:progress(done,count)
+    if torch.device(device).type=='cuda':torch.cuda.synchronize()
+    mesh_seconds=max(.001,time.perf_counter()-start)
+    opt.zero_grad(set_to_none=True)
     if expert:
         from cs_mesh_curriculum import train_fine,validate_fine
         from cs_teacher_cache import read_targets,target_path
@@ -86,4 +101,5 @@ def practice(manifest,prior,folder,ds,device,cycle,version,budget=8,progress=Non
               fine_steps=fine_steps,teacher_steps=teacher_steps,fine_iou=fine_iou,fine_validation_step=fine_validation_step)
     atomic_torch(path,info)
     return dict(steps=seen+count,validation_iou=iou,validation_count=len(scores),cycle=cycle,parameters=sum(p.numel() for p in model.parameters()),
-                fine_steps=fine_steps,teacher_steps=teacher_steps,fine_iou=fine_iou,fine_validation_step=fine_validation_step)
+                fine_steps=fine_steps,teacher_steps=teacher_steps,fine_iou=fine_iou,fine_validation_step=fine_validation_step,
+                turbo_batch=turbo.max_used,turbo_updates=turbo.updates,turbo_retries=turbo.oom_retries,turbo_seconds=mesh_seconds,turbo_examples_hour=count*3600/mesh_seconds)
