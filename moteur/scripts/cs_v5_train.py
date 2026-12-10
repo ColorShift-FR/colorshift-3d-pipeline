@@ -19,6 +19,7 @@ from train_colorshift import atomic_torch
 from cs_reference_download import save
 from cs_training_dashboard import update as dashboard
 from cs_training_preview import init_preview,publish_preview
+from cs_preview_choice import choose_preview,read_choice
 from torch.utils.data import DataLoader
 ROOT=Path(__file__).resolve().parents[1]
 WEIGHTS=ROOT/'local'/'v6-2k-weights'
@@ -163,7 +164,8 @@ def preview(model,mesh,ex,manifest,row,device,status):
                 base=model(refs,pose[None],poses)[:,0]
                 hr_example=render_2k(model,base,pose)
         publish_preview(model,mesh,refs,poses,name,status,meta,view_fn=all_views,heldout=target,photo_gate=view_quality,hr_example=hr_example)
-    except Exception as e:print('Apercu V5 indisponible : '+type(e).__name__,flush=True)
+        return True
+    except Exception as e:print('Apercu V5 indisponible : '+type(e).__name__,flush=True);return False
 def mobile_stop_requested():
     import json,os
     token=os.environ.get('CS_WORKER_RUN_ID')
@@ -318,7 +320,16 @@ def main():
                 mesh=None
             del retained
         save(WEIGHTS/'report.json',dict(version=VERSION,cycle=cycle,metrics=metrics,accepted=accepted,photo_ready=ready(retained_metrics),candidate_photo_ready=ready(metrics),qualified=False))
-        preview(model,mesh,val[0] if val else next((x for x in tr if x[2]),tr[0] if tr else None),manifest,prior['validation'][0],device,'Cycle '+str(cycle)+' — '+(('Photo validee experimentalement' if ready(metrics) else 'Meilleur candidat, Photo NON VALIDEE') if accepted else 'Candidat non retenu')+' — '+('3D en adaptation' if mesh is not None else '3D suspendue'))
+        choice_path=ROOT/'local'/'mobile'/'preview-choice.json'
+        result_path=ROOT/'local'/'mobile'/'preview-result.json'
+        request=read_choice(choice_path)
+        previous_choice=read_choice(result_path)
+        ex,choice=choose_preview(rows,val,tr,request,previous_choice,cycle)
+        caption='Cycle '+str(cycle)+' — '+('Photo validee experimentalement' if ready(metrics) else 'Photo NON VALIDEE')+' — '+('3D en adaptation' if mesh is not None else '3D suspendue')+' — Aperçu de diagnostic, hors score global'
+        if preview(model,mesh,ex,manifest,prior['validation'][0],device,caption):
+            result_path.parent.mkdir(parents=True,exist_ok=True)
+            save(result_path,{**choice,'cycle':cycle})
+
         dashboard(force=True,phase='CYCLE_DONE',stage='photo',decision='ACCEPTED' if accepted else 'REJECTED',validation_loss=objective(metrics),photo_heldout=metrics['heldout_loss'],photo_diversity=metrics['diversity'],photo_detail=metrics['detail'],photo_heldout_groups=metrics['heldout_groups'],photo_hr_2k_steps=metrics['hr_2k_steps'],photo_hr_val_count=metrics['hr_val_count'],photo_pose_accuracy=metrics['pose_accuracy'],photo_hr_loss=metrics['hr_loss'],photo_hr_baseline=metrics['hr_baseline'],photo_gate='PASSED' if ready(retained_metrics) else 'BLOCKED')
         print('Validation Photo V6 2K : '+str(metrics)+' | 3D '+('autorisee' if ready(retained_metrics) else 'bloquee'),flush=True)
         del mesh
