@@ -22,8 +22,8 @@ class RefineStage(nn.Module):
         a=y[:,3:4].clamp(-1,1)
         return torch.cat([torch.minimum(y[:,:3].clamp(-1,1),a),a],1)
 
-def cascade(model,x,pose,level):
-    for stage in model.hr_stages[:level]:x=stage(x,pose)
+def cascade(model,x,pose,level,start=0):
+    for stage in model.hr_stages[start:level]:x=stage(x,pose)
     return x
 
 def detail_loss(pred,t):
@@ -39,30 +39,35 @@ def patch_loss(model,base,pose,target,rng,baseline=False,last_only=False,joint=F
     native=target.shape[-1]
     if native not in LEVELS:return base.new_zeros(()),0
     target=target.detach().cpu()
+    base_size=base.shape[-1]
+    if base_size not in (256,512) or base.shape[-2]!=base_size:raise ValueError('Expected 256 or native 512 base')
+    start=1 if base_size==512 else 0
     if not joint or baseline:base=base.detach()
     losses=[];level_count=0
     # Foreground-biased deterministic sampling, independently of predictions.
-    alpha=F.interpolate(target[None,3:4],size=(256,256),mode='area')[0,0]
+    alpha=F.interpolate(target[None,3:4],size=(base_size,base_size),mode='area')[0,0]
     points=torch.nonzero(alpha>.5)
     if not len(points):return base.new_zeros(()),0
     for level,size in enumerate(LEVELS,1):
         if native<size:break
-        if level==1 and full_512:
-            pred=F.interpolate(base,scale_factor=2,mode='bilinear',align_corners=False) if baseline else cascade(model,base,pose,1)
+        if level==1 and (full_512 or start==1):
+            pred=base if start==1 else (F.interpolate(base,scale_factor=2,mode='bilinear',align_corners=False) if baseline else cascade(model,base,pose,1))
             t=F.interpolate(target[None],size=(512,512),mode='area').to(pred.device)
             losses.append(detail_loss(pred,t));level_count=level
             continue
         level_losses=[]
         for _ in range(patches):
             cy,cx=points[rng.randrange(len(points))].tolist()
-            y=max(0,min(208,cy-24));x=max(0,min(208,cx-24))
-            scale=2**level;halo=16
-            y0=max(0,y-halo);x0=max(0,x-halo);y1=min(256,y+48+halo);x1=min(256,x+48+halo)
+            width=48*(base_size//256);half=width//2
+            y=max(0,min(base_size-width,cy-half));x=max(0,min(base_size-width,cx-half))
+            scale=2**(level-start);halo=16*(base_size//256)
+            y0=max(0,y-halo);x0=max(0,x-halo);y1=min(base_size,y+width+halo);x1=min(base_size,x+width+halo)
             low=base[:,:,y0:y1,x0:x1]
-            pred=F.interpolate(low,scale_factor=scale,mode='bilinear',align_corners=False) if baseline else cascade(model,low,pose,level)
-            oy=(y-y0)*scale;ox=(x-x0)*scale;n=48*scale
+            pred=F.interpolate(low,scale_factor=scale,mode='bilinear',align_corners=False) if baseline else cascade(model,low,pose,level,start=start)
+            oy=(y-y0)*scale;ox=(x-x0)*scale;n=width*scale
             pred=pred[:,:,oy:oy+n,ox:ox+n]
-            t=target[None,:,y*(native//256):(y+48)*(native//256),x*(native//256):(x+48)*(native//256)]
+            step=native//base_size
+            t=target[None,:,y*step:(y+width)*step,x*step:(x+width)*step]
             if t.shape[-1]!=n:t=F.interpolate(t,size=(n,n),mode='area')
             level_losses.append(detail_loss(pred,t.to(pred.device)))
         losses.append(torch.stack(level_losses).mean());level_count=level
@@ -71,14 +76,17 @@ def patch_loss(model,base,pose,target,rng,baseline=False,last_only=False,joint=F
 @torch.no_grad()
 def render_2k(model,base,pose,tile=48):
     """Assemble a 2048 square from trained stages, with overlap and no full-frame GPU allocation."""
-    if base.shape!=(1,4,256,256):raise ValueError('Expected one 256px RGBA base')
+    size=base.shape[-1]
+    if size not in (256,512) or base.shape!=(1,4,size,size):raise ValueError('Expected one 256 or 512px RGBA base')
+    start=1 if size==512 else 0
+    scale=2048//size;tile=tile*(size//256)
     result=torch.empty((4,2048,2048),dtype=torch.float32,device='cpu')
-    halo=16
-    for y in range(0,256,tile):
-        for x in range(0,256,tile):
-            h=min(tile,256-y);w=min(tile,256-x)
-            y0=max(0,y-halo);x0=max(0,x-halo);y1=min(256,y+h+halo);x1=min(256,x+w+halo)
-            p=cascade(model,base[:,:,y0:y1,x0:x1],pose,3)[0]
-            a=(y-y0)*8;b=(x-x0)*8
-            result[:,y*8:(y+h)*8,x*8:(x+w)*8]=p[:,a:a+h*8,b:b+w*8].float().cpu()
+    halo=16*(size//256)
+    for y in range(0,size,tile):
+        for x in range(0,size,tile):
+            h=min(tile,size-y);w=min(tile,size-x)
+            y0=max(0,y-halo);x0=max(0,x-halo);y1=min(size,y+h+halo);x1=min(size,x+w+halo)
+            p=cascade(model,base[:,:,y0:y1,x0:x1],pose,3,start=start)[0]
+            a=(y-y0)*scale;b=(x-x0)*scale
+            result[:,y*scale:(y+h)*scale,x*scale:(x+w)*scale]=p[:,a:a+h*scale,b:b+w*scale].float().cpu()
     return result
