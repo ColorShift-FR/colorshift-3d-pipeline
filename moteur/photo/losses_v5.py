@@ -111,10 +111,27 @@ def view_quality(views):
             'diversity':diversity,'angle_fraction':angle_fraction,'detail':detail,'detail_min':detail_min,'framing':framing}
 
 @torch.no_grad()
+def silhouette_integrity(mask):
+    """Fraction of visible foreground in its largest connected component.
+    Bridge at most tiny raster gaps for wheels/antialiasing; count only original pixels.
+    """
+    import numpy as np
+    from scipy.ndimage import binary_dilation,label
+    values=[]
+    for image in mask.detach().cpu().numpy():
+        original=np.asarray(image,dtype=bool).squeeze()
+        if not original.any():values.append(0.);continue
+        connected,n=label(binary_dilation(original,iterations=1),structure=np.ones((3,3),dtype=bool))
+        counts=np.bincount(connected[original],minlength=n+1)
+        counts[0]=0
+        values.append(float(counts.max()/original.sum()))
+    return min(values,default=0.)
+
+@torch.no_grad()
 def view_quality9(views):
     # All eight horizontal cameras and the independently predicted top.
     if views.ndim!=4 or views.shape[:2]!=(9,4) or not torch.isfinite(views).all():
-        return dict(passed=False,diversity=0.,detail=0.,framing=False,angle_fraction=0.)
+        return dict(passed=False,diversity=0.,detail=0.,framing=False,angle_fraction=0.,connected_min=0.)
     v=resize(views,128);rgb,a=rgb_alpha(v);rgb=rgb.clamp(0,1);mask=a>.5
     area=mask.float().mean((1,2,3))
     framing=bool(((area>.035)&(area<.85)).all() and not (mask[:,:,0,:].any() or mask[:,:,-1,:].any() or mask[:,:,:,0].any() or mask[:,:,:,-1].any()))
@@ -129,8 +146,9 @@ def view_quality9(views):
     dx,dy=gradients(rgb);mx=mask[:,:,:,1:]&mask[:,:,:,:-1];my=mask[:,:,1:,:]&mask[:,:,:-1,:]
     per=((dx.abs()*mx).sum((1,2,3))+(dy.abs()*my).sum((1,2,3)))/(3*(mx.sum((1,2,3))+my.sum((1,2,3))).clamp_min(1))
     fraction=float(ok.float().mean());detail=float(per.mean());minimum=float(per.min());diversity=float(distance.mean())
-    return dict(passed=framing and bool(ok[-4:].all()) and fraction>=.8 and diversity>=.04 and detail>=.015 and minimum>=.008,
-                diversity=diversity,detail=detail,detail_min=minimum,angle_fraction=fraction,framing=framing)
+    connected_min=silhouette_integrity(mask)
+    return dict(passed=framing and connected_min>=.90 and bool(ok[-4:].all()) and fraction>=.8 and diversity>=.04 and detail>=.015 and minimum>=.008,
+                diversity=diversity,detail=detail,detail_min=minimum,angle_fraction=fraction,framing=framing,connected_min=connected_min)
 
 def calibrated_geometry_loss(pred,target):
     """Match camera-dependent foreground geometry and ordered view changes.
@@ -139,6 +157,11 @@ def calibrated_geometry_loss(pred,target):
     p,t=resize(pred,64),resize(target,64)
     pa,ta=(p[:,3:4]+1)/2,(t[:,3:4]+1)/2
     mask=F.l1_loss(pa,ta)+1-((2*(pa*ta).sum((1,2,3))+1)/(pa.sum((1,2,3))+ta.sum((1,2,3))+1)).mean()
+    # Balance foreground and background separately. A sparse front/rear view
+    # must not earn a low loss merely by making most of the canvas transparent.
+    missed=(ta*(1-pa)).sum((1,2,3))/ta.sum((1,2,3)).clamp_min(1)
+    stray=((1-ta)*pa).sum((1,2,3))/(1-ta).sum((1,2,3)).clamp_min(1)
+    mask=mask+missed.mean()+stray.mean()
     # Row and column projections preserve length, width, and roof footprint.
     profiles=F.l1_loss(pa.mean(-1),ta.mean(-1))+F.l1_loss(pa.mean(-2),ta.mean(-2))
     changes=[];rank=[]
