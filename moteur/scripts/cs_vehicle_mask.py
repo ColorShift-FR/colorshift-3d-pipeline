@@ -36,11 +36,11 @@ def prepare_mask(image,probability,box,original=None):
     return out,dict(coverage=float(cover),component_fraction=fraction,mask_method='MASKRCNN_COCO_HR_V1',native_crop_long_edge=native,target_resolution=size)
 
 class VehicleMask:
-    def __init__(self):
+    def __init__(self,device=None):
         import torch
         from torchvision.models.detection import maskrcnn_resnet50_fpn,MaskRCNN_ResNet50_FPN_Weights
         self.torch=torch
-        self.device='cuda' if torch.cuda.is_available() else 'cpu'
+        self.device=device or ('cuda' if torch.cuda.is_available() else 'cpu')
         weights=MaskRCNN_ResNet50_FPN_Weights.COCO_V1
         self.categories=weights.meta['categories'];self.transform=weights.transforms()
         self.model=maskrcnn_resnet50_fpn(weights=weights,weights_backbone=None,min_size=640,max_size=960).eval().to(self.device)
