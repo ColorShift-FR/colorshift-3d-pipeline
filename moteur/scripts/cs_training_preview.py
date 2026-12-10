@@ -38,7 +38,7 @@ def surface(vox):
     v,f,_,_=marching_cubes(np.pad(vox,1),level=.5,gradient_direction='descent')
     return (v-1)/(vox.shape[0]-1)-.5,f
 @torch.inference_mode()
-def publish_preview(photo,mesh,refs,poses,title,status,meta=None,out=OUT,view_fn=all_views,heldout=None,photo_gate=None,hr_example=None):
+def publish_preview(photo,mesh,refs,poses,title,status,meta=None,out=OUT,view_fn=all_views,heldout=None,photo_gate=None,hr_example=None,camera_views=VIEWS20):
     if refs.ndim!=5 or len(refs)!=1 or not 1<=refs.shape[1]<=MAX_REFS:raise ValueError('Preview reference limit')
     prevp,prevm=photo.training,mesh.training if mesh is not None else False
     photo.eval()
@@ -58,8 +58,8 @@ def publish_preview(photo,mesh,refs,poses,title,status,meta=None,out=OUT,view_fn
                 src=str(r.get('source_page',''))
                 if src.startswith('https://commons.wikimedia.org/'):label+=' · <a href="'+esc(src)+'">Source</a>'
             ref_fig.append(figure(tensor_image(t),label))
-        figs=[figure(tensor_image(t),f'{i+1:02d} · az {az}° / él {el}°') for i,(t,(az,el)) in enumerate(zip(views,VIEWS20))]
-        body='<div class="status"><strong>'+esc(title)+'</strong><p>'+esc(status)+'</p><p class="muted">Dernière création : '+esc(stamp)+'</p></div><h2>1. Références utilisées ('+str(len(ref_fig))+' / 5)</h2><div class="grid refs">'+''.join(ref_fig)+'</div><h2>2. IA Photo — 20 vues réellement générées</h2><div class="grid">'+''.join(figs)+'</div><h2>3. IA 3D — reconstruction des 20 vues</h2>'
+        figs=[figure(tensor_image(t),f'{i+1:02d} · az {az}° / él {el}°') for i,(t,(az,el)) in enumerate(zip(views,camera_views))]
+        body='<div class="status"><strong>'+esc(title)+'</strong><p>'+esc(status)+'</p><p class="muted">Dernière création : '+esc(stamp)+'</p></div><h2>1. Références utilisées ('+str(len(ref_fig))+' / 5)</h2><div class="grid refs">'+''.join(ref_fig)+'</div><h2>2. IA Photo — '+str(len(camera_views))+' vues réellement générées</h2><div class="grid">'+''.join(figs)+'</div><h2>3. IA 3D — reconstruction des '+str(len(camera_views))+' vues</h2>'
         if hr_example is not None:
             tmp=out/'photo-2k.tmp';tensor_image(hr_example).save(tmp,format='PNG');tmp.replace(out/'photo-2k.png')
             body=body.replace('<h2>3. IA 3D', '<h2>Exemple Photo 2K — vue 01</h2><p><a href="photo-2k.png">Ouvrir la sortie 2048 × 2048</a> (expérimentale, raffinements appris)</p><h2>3. IA 3D')
@@ -72,7 +72,7 @@ def publish_preview(photo,mesh,refs,poses,title,status,meta=None,out=OUT,view_fn
             verts,faces=result
             temp=out/'brouillon.tmp';export_glb(temp,verts,faces);temp.replace(out/'brouillon.glb')
             geometry=json.dumps({'v':verts.round(5).tolist(),'f':faces.tolist()},separators=(',',':'),allow_nan=False)
-            check=check_consistency(vox,views.numpy())
+            check=check_consistency(vox,views.numpy(),camera_views=camera_views)
             body+='<p>Brouillon non qualifié : '+str(len(faces))+' triangles. Cohérence interne : '+f"{check['mean_iou']*100:.1f} % en moyenne"+'. Ce score ne mesure pas la fidélité réelle. Contrôle : '+('passé' if check['passed'] else 'rejeté')+'.</p><p><a href="brouillon.glb" download>Enregistrer le GLB de diagnostic</a> · Faire glisser pour tourner.</p><canvas id="mesh" width="850" height="490" aria-label="Surface reconstruite"></canvas><script type="application/json" id="geometry">'+geometry+'</script>'
         body+='<p class="muted">Angles de sortie demandés au réseau. Les angles des photographies en ligne et les surfaces cachées ne sont pas certifiés. Les références d’une génération peuvent provenir de véhicules distincts. Aucune qualification commerciale.</p>'
         write_atomic(out/'index.html',page(body))
