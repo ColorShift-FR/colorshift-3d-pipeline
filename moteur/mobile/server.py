@@ -1,7 +1,7 @@
 """Private local mobile workshop. Expose only via a private HTTPS Tailscale Serve.
 Only fixed lifecycle commands, no arbitrary shell, uploads or public binding.
 """
-import argparse, base64, hashlib, hmac, io, json, os, re, secrets, time
+import argparse, base64, hashlib, hmac, io, json, os, re, secrets, threading, time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie, CookieError
@@ -32,6 +32,31 @@ def atomic_json(path,obj):
         tmp.write_text(json.dumps(obj,ensure_ascii=False,allow_nan=False),encoding='utf-8')
         os.replace(tmp,path)
     finally:tmp.unlink(missing_ok=True)
+
+class ReloadSession:
+    """Derive a cookie from the supervisor's random secret and a local nonce.
+
+    The nonce is not a credential. Reloads keep the same secret; a fresh
+    launcher generates a new one. Logout rotates the nonce persistently.
+    """
+    def __init__(self,password,path):
+        self.password=password.encode('utf-8')
+        self.path=path
+        self.lock=threading.Lock()
+        data=read_json(path,{})
+        nonce=data.get('nonce') if isinstance(data,dict) else None
+        if not isinstance(nonce,str) or not HEX.fullmatch(nonce):
+            nonce=secrets.token_hex(32)
+            atomic_json(path,{'nonce':nonce})
+        self.token=self.derive(nonce)
+    def derive(self,nonce):
+        return hmac.new(self.password,('ColorShift-Mobile/session/v1:'+nonce).encode('ascii'),hashlib.sha256).hexdigest()
+    def rotate(self):
+        with self.lock:
+            nonce=secrets.token_hex(32)
+            atomic_json(self.path,{'nonce':nonce})
+            self.token=self.derive(nonce)
+            return self.token
 
 def safe_file(root,name):
     if not isinstance(name,str) or not name or Path(name).name!=name:return None
@@ -214,7 +239,9 @@ class Handler(BaseHTTPRequestHandler):
     def authenticated(self):
         try:
             jar=SimpleCookie(self.headers.get('Cookie',''))
-            return hmac.compare_digest(jar['cs_session'].value,self.server.session)
+            session=getattr(self.server,'reload_session',None)
+            expected=session.token if session is not None else self.server.session
+            return hmac.compare_digest(jar['cs_session'].value.encode('utf-8'),expected.encode('utf-8'))
         except (KeyError,ValueError,CookieError):return False
     def send_data(self,status,data,mime='application/json; charset=utf-8',cookie=None,preview=False):
         if not isinstance(data,bytes):data=json.dumps(data,ensure_ascii=False,allow_nan=False).encode()
@@ -284,11 +311,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(password,str) or not hmac.compare_digest(password,self.server.password):
                     time.sleep(.75);return self.error(401,'Code incorrect')
                 secure='; Secure' if '.ts.net' in host else ''
-                return self.send_data(200,{'ok':True},cookie='cs_session='+self.server.session+'; Path=/; HttpOnly; SameSite=Strict'+secure)
+                session=getattr(self.server,'reload_session',None)
+                token=session.token if session is not None else self.server.session
+                return self.send_data(200,{'ok':True},cookie='cs_session='+token+'; Path=/; HttpOnly; SameSite=Strict'+secure)
             if not self.authenticated():return self.error(401,'Connexion requise')
             if self.path=='/api/logout':
-                self.server.session=secrets.token_urlsafe(32)
-                return self.send_data(200,{'ok':True},cookie='cs_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0')
+                session=getattr(self.server,'reload_session',None)
+                if session is not None:session.rotate()
+                else:self.server.session=secrets.token_urlsafe(32)
+                secure='; Secure' if '.ts.net' in host else ''
+                return self.send_data(200,{'ok':True},cookie='cs_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'+secure)
             if self.path=='/api/program':
                 programs=getattr(self.server,'programs',None)
                 if programs is None:return self.error(503,'Pilotage indisponible')
@@ -308,7 +340,11 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     p=argparse.ArgumentParser();p.add_argument('--port',type=int,default=8765);a=p.parse_args()
     server=ThreadingHTTPServer(('127.0.0.1',a.port),Handler)
-    server.store=Store();server.password=os.environ.pop('CS_MOBILE_PASSWORD',None) or secrets.token_urlsafe(18);server.session=secrets.token_urlsafe(32)
+    server.store=Store();supervisor_secret=os.environ.pop('CS_MOBILE_PASSWORD',None)
+    server.password=supervisor_secret or secrets.token_urlsafe(18)
+    server.session=secrets.token_urlsafe(32)
+    if supervisor_secret and os.environ.get('CS_MOBILE_SUPERVISED')=='1':
+        server.reload_session=ReloadSession(supervisor_secret,LOCAL/'mobile'/'session-epoch.json')
     restart=[False]
     def reload_server():
         if os.environ.get('CS_MOBILE_SUPERVISED')=='1':
