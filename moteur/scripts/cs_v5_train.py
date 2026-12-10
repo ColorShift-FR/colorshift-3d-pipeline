@@ -244,7 +244,8 @@ def load_photo(path,ds,device,resume_state=None,expert=False):
         if c.get('version')!=VERSION or c.get('dataset')!=ds or c.get('origin')!='COLORSHIFT_RANDOM_INIT':raise ValueError('Incompatible V5 checkpoint')
         migrated=model.load_compatible(c['weights'])
         if migrated:print('Poids conserves ; nouveaux parametres compatibles initialises.',flush=True)
-        elif resume_state is not None:resume_state['optimizer']=c.get('optimizer')
+        if resume_state is not None:resume_state['optimizer']=c.get('optimizer')
+        if resume_state is not None:resume_state['teacher_updates']=int(c.get('metrics',{}).get('teacher_updates',0))
         return model.to(device),int(c['cycle'])
     if path.name=='working.pt' and (LEGACY/'working.pt').is_file():
         old=torch.load(LEGACY/'working.pt',map_location='cpu',weights_only=True)
@@ -331,7 +332,8 @@ def main():
             dest.parent.mkdir(parents=True,exist_ok=True);tmp=dest.with_suffix('.tmp');shutil.copyfile(source,tmp);tmp.replace(dest)
     model,cycle=load_photo(WEIGHTS/'working.pt',ds,device,resume_state=resume_state,expert=True)
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4);run=0
-    if restore_optim(model,opt,resume_state.pop('optimizer',None)):
+    teacher_updates=resume_state.pop('teacher_updates',0)
+    if restore_optim(model,opt,resume_state.pop('optimizer',None),allow_expansion=True):
         print(f'Etat optimiseur Photo restaure (cycle {cycle}).',flush=True)
     else:print(f'Optimiseur Photo initialise (poids du cycle {cycle} conserves).',flush=True)
     print(f'Photo V13 : {sum(p.numel() for p in model.parameters()):,} parametres ; volume 32³ ; supervision 512 / 1024 / 2048.',flush=True)
@@ -409,7 +411,7 @@ def main():
                 next_real=loader_pool.submit(real_tensors,real_schedule[0],'cpu',True) if tr else None
                 for i in range(steps):
                     opt.zero_grad(set_to_none=True)
-                    hr_level=0
+                    hr_level=0;teacher_used=False
                     if tr and i%2==0:
                         ex=real_schedule[(i//2)%len(real_schedule)]
                         prepared=next_real.result()
@@ -417,7 +419,7 @@ def main():
                         next_real=loader_pool.submit(real_tensors,real_schedule[(i//2+1)%len(real_schedule)],'cpu',True) if i+2<steps else None
                         loss,_,_,_,m=real_loss(model,ex,device,perceptual,rng,prepared=prepared);hr_level=m['hr_level'];kind='apparence sans pose' if m.get('unposed') else 'photo reelle avec angle'
                         teaching=distill(model,ex[1],prepared[2],device)
-                        if teaching is not None:loss=loss+.30*teaching;kind+=' + professeurs' 
+                        if teaching is not None:loss=loss+.30*teaching;kind+=' + professeurs';teacher_used=True 
                     else:
                         synthetic_index=i//2 if tr else i
                         row=tasks[synthetic_index%len(tasks)]
@@ -431,13 +433,16 @@ def main():
                         pred=outputs[0]
                         loss=appearance(pred,target)+4*calibrated_geometry_loss(pred,target)+3*geom+.25*F.cross_entropy(logits,indices);kind='volume + 3 angles calibres'
                     if not torch.isfinite(loss):raise ValueError('Nonfinite V5 loss')
-                    loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step()
+                    loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True);opt.step()
+                    if teacher_used:teacher_updates+=1
                     if hr_level:
                         model.hr_steps[:hr_level]+=1;model.joint_hr_steps[:hr_level]+=1
-                    print(f'Photo V6 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {float(loss.detach()):.4f}',flush=True)
+                    print(f'Photo V13 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {float(loss.detach()):.4f}',flush=True)
                     dashboard(batch=i+1,batches=steps,train_loss=float(loss.detach()),collection_retry_seconds=0)
+            opt.zero_grad(set_to_none=True)
             dashboard(phase='VALIDATION')
             metrics=evaluate(model,manifest,prior['validation'],val,device,perceptual)
+            metrics['teacher_updates']=teacher_updates
             checkpoint(WEIGHTS/'working.pt',model,ds,cycle,metrics,optim=opt)
             accepted=previous is None or (ready(metrics) and not ready(previous)) or (ready(metrics)==ready(previous) and objective(metrics)<objective(previous))
             if accepted:checkpoint(best_path,model,ds,cycle,metrics)
@@ -452,12 +457,11 @@ def main():
             retained_metrics=metrics if accepted else previous
             # Train on paired geometry even when generated photos are unqualified.
             # Keep this checkpoint separate from the production pipeline.
-            calibrated_mesh=None
-            if not ready(retained_metrics):
-                dashboard(sync=False,stage='mesh',focus='both',phase='TRAINING',batch=0,batches=8)
-                calibrated_mesh=practice_mesh(manifest,prior,WEIGHTS,ds,device,cycle,VERSION,budget=8,
-                    progress=lambda i,n:dashboard(sync=False,stage='mesh',batch=i,batches=n),expert=True)
-                print(f"3D calibree independante : {calibrated_mesh['steps']} exercices ; IoU fictive {calibrated_mesh['validation_iou']:.1%}.",flush=True)
+            mesh_budget=4 if ready(retained_metrics) else 8
+            dashboard(sync=False,stage='mesh',focus='both',phase='TRAINING',batch=0,batches=mesh_budget)
+            calibrated_mesh=practice_mesh(manifest,prior,WEIGHTS,ds,device,cycle,VERSION,budget=mesh_budget,
+                progress=lambda i,n:dashboard(sync=False,stage='mesh',batch=i,batches=n),expert=True,teacher_rows=rows)
+            print(f"3D calibree independante : {calibrated_mesh['steps']} exercices ; grille native 128 : {calibrated_mesh['fine_steps']} ; IoU fictive {calibrated_mesh['validation_iou']:.1%}.",flush=True)
             # Continue adapting the retained Photo checkpoint even if a later candidate is rejected.
             retained=model if accepted else None
             if ready(retained_metrics):
@@ -487,12 +491,12 @@ def main():
                 # Calibrated prior only: no unverified real target occupancy.
                 dashboard(stage='mesh',focus='both',phase='TRAINING')
                 mesh_opt=torch.optim.AdamW(mesh.parameters(),lr=1e-4)
-                if restore_optim(mesh,mesh_opt,mesh_optimizers.pop('calibrated',None)):print('Etat optimiseur 3D calibre restaure.',flush=True)
+                if restore_optim(mesh,mesh_opt,mesh_optimizers.pop('calibrated',None),allow_expansion=True):print('Etat optimiseur 3D calibre restaure.',flush=True)
                 score(mesh,loader,'mesh','cuda',optim=mesh_opt)
                 # Adapt only on generated batches passing the same per-vehicle gate.
                 from cs_models import mesh_loss
                 mesh.train();mopt=torch.optim.AdamW(mesh.parameters(),lr=5e-5);used=0
-                if restore_optim(mesh,mopt,mesh_optimizers.pop('adaptation',None)):print('Etat optimiseur 3D adaptation restaure.',flush=True)
+                if restore_optim(mesh,mopt,mesh_optimizers.pop('adaptation',None),allow_expansion=True):print('Etat optimiseur 3D adaptation restaure.',flush=True)
                 for refs,poses,_,vox in loader:
                     views=all_views(retained,refs.to(device),poses.to(device),resolution=256)
                     if not view_quality(views[0])['passed']:continue
