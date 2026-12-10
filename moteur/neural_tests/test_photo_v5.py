@@ -57,9 +57,9 @@ class PhotoV5Tests(unittest.TestCase):
                texture_ratio=1.,lpips=.2,dino=.85,pose_count=6,pose_accuracy=.9,
                real_angle_count=4,real_angle_groups=2,real_angle_accuracy=.8,
                gallery_iou=.8,top_iou=.75,gallery_order=.9,
-               hr_2k_steps=30,hr_val_count=3,hr_val_groups=2,hr_loss=.1,hr_baseline=.2)
+               hr_2k_steps=30,joint_hr_2k_steps=25,hr_val_count=3,hr_val_groups=2,hr_loss=.1,hr_baseline=.2)
         self.assertTrue(ready(m))
-        for key,value in [('lpips',None),('dino',.5),('iou',.5),('texture_ratio',.1),('metrics_version',1),('pose_accuracy',.1),('gallery_order',.1),('top_iou',.1),('real_angle_accuracy',.1),('real_angle_count',0),('hr_2k_steps',0),('hr_loss',.3)]:
+        for key,value in [('lpips',None),('dino',.5),('iou',.5),('texture_ratio',.1),('metrics_version',1),('pose_accuracy',.1),('gallery_order',.1),('top_iou',.1),('real_angle_accuracy',.1),('real_angle_count',0),('hr_2k_steps',0),('joint_hr_2k_steps',0),('hr_loss',.3)]:
             self.assertFalse(ready({**m,key:value}))
     def test_two_references_for_heldout(self):
         rows=self.photo_rows(2,'validation')
@@ -101,10 +101,13 @@ class PhotoV5Tests(unittest.TestCase):
         target=torch.zeros(4,2048,2048);target[3]=.8
         target[:3,::2]=.2
         pose=cameras('cpu')[:1]
-        loss,level=patch_loss(model,base,pose,target,random.Random(11))
+        base.requires_grad_(True)
+        loss,level=patch_loss(model,base,pose,target,random.Random(11),joint=True,patches=1,full_512=True)
         self.assertEqual(level,3)
         loss.backward()
         self.assertGreater(float(model.hr_stages[2].net[-1].weight.grad.abs().sum()),0)
+        self.assertGreater(float(model.hr_stages[2].capacity[-1].weight.grad.abs().sum()),0)
+        self.assertGreater(float(base.grad.abs().sum()),0)
         self.assertEqual(patch_loss(model,base,pose,target[:,:256,:256],random.Random(11))[1],0)
         result=render_2k(model,base,pose,tile=64)
         self.assertEqual(result.shape,(4,2048,2048))
@@ -270,3 +273,28 @@ class PhotoV5Tests(unittest.TestCase):
         fresh=PhotoV5()
         self.assertTrue(fresh.load_compatible(old))
         self.assertTrue(torch.equal(fresh.hr_steps,model.hr_steps))
+    def test_expanded_capacity_and_old_checkpoint(self):
+        torch.set_num_threads(2)
+        m=PhotoV5()
+        def expanded(k):
+            return k=='joint_hr_steps' or k.startswith(('detail_encoder.','capacity_decoder.','geometry.detail.')) or (k.startswith('hr_stages.') and '.capacity.' in k)
+        old={k:v for k,v in m.state_dict().items() if not expanded(k)}
+        fresh=PhotoV5()
+        self.assertTrue(fresh.load_compatible(old))
+        self.assertTrue(torch.equal(m.camera_seed.weight,fresh.camera_seed.weight))
+        self.assertTrue(torch.equal(m.hr_steps,fresh.hr_steps))
+        self.assertEqual(fresh.joint_hr_steps.tolist(),[0,0,0])
+        maps=fresh.encode_maps(torch.rand(1,3,512,512))
+        self.assertEqual(tuple(maps.shape),(1,64,32,32))
+        self.assertEqual(tuple(fresh.geometry(maps[:,None]).shape),(1,17,32,32,32))
+        maps.square().mean().backward()
+        self.assertGreater(float(fresh.detail_encoder[-1].weight.grad.abs().sum()),0)
+    def test_rotating_appearance_pool_includes_low_resolution(self):
+        from photo.data_v5 import self_exercises
+        rows=self.photo_rows(16)
+        for i,r in enumerate(rows):
+            r['weak_mask_quality']={'target_resolution':2048 if i<8 else 256}
+        a=self_exercises(rows,'train',1,12,rotate=True)
+        self.assertEqual(len({x[1]['sha256'] for x in a}),12)
+        self.assertTrue(any(x[1]['weak_mask_quality']['target_resolution']==256 for x in a))
+        self.assertTrue(any(x[1]['weak_mask_quality']['target_resolution']==2048 for x in a))
