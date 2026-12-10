@@ -1,5 +1,6 @@
 """Teacher targets only: no external generation, no photo uploads, no validation labels."""
-import os,sys,time,json,re,subprocess,threading
+import os,sys,time,json,re,threading
+from cs_aux_worker import AuxWorker
 from pathlib import Path
 import numpy as np
 import torch
@@ -44,20 +45,26 @@ def distill(model,row,target,device):
     depth_loss=((z-depth).abs()*mask).sum()/mask.sum().clamp_min(1)
     return feature_loss+.5*depth_loss
 
-class TeacherWorker:
-    def __init__(self):self.proc=None
-    def __enter__(self):
-        if os.environ.get('COLORSHIFT_TEACHERS','1')=='0':return self
-        env={**os.environ,'CUDA_VISIBLE_DEVICES':'','OMP_NUM_THREADS':'2','MKL_NUM_THREADS':'2','HF_HUB_DISABLE_TELEMETRY':'1','HF_HUB_ETAG_TIMEOUT':'10','HF_HUB_DOWNLOAD_TIMEOUT':'30'}
-        try:self.proc=subprocess.Popen([sys.executable,'-u',str(Path(__file__).resolve())],stdin=subprocess.PIPE,env=env)
-        except OSError:print('Professeurs indisponibles ; entrainement local maintenu.',flush=True)
-        return self
-    def __exit__(self,*args):
-        if self.proc is None:return
-        try:self.proc.stdin.close()
+def read_status():
+    try:
+        d=json.loads((CACHE/'status.json').read_text(encoding='utf-8'))
+        return d if isinstance(d,dict) else {}
+    except (OSError,ValueError):return {}
+
+class TeacherWorker(AuxWorker):
+    def __init__(self):
+        super().__init__(Path(__file__).resolve(),'Professeurs DINO/Depth',read_status,self.failed,enabled=os.environ.get('COLORSHIFT_TEACHERS','1')!='0')
+    def failed(self,code):
+        from cs_reference_download import save
+        d=read_status()
+        d.update(phase='UNAVAILABLE',error=d.get('error') or 'EXIT_'+str(code),updated=time.time(),run_id=os.environ.get('CS_WORKER_RUN_ID',''))
+        try:save(CACHE/'status.json',d)
         except OSError:pass
-        try:self.proc.wait(timeout=20)
-        except subprocess.TimeoutExpired:self.proc.terminate();self.proc.wait()
+    def prioritize(self,exercises):
+        from cs_reference_download import save
+        ids=[ex[1]['id'] for ex in exercises if ex[1].get('split')=='train']
+        try:save(CACHE/'priority.json',{'ids':list(dict.fromkeys(ids))[:128]})
+        except OSError:pass
 
 def run():
     from cs_parallel_collection import acquire_writer_lock
@@ -66,32 +73,45 @@ def run():
     import shutil
     CACHE.mkdir(parents=True,exist_ok=True)
     guard=acquire_writer_lock(CACHE/'writer.lock')
-    if guard is None:return
+    if guard is None:
+        print('Professeurs : verrou deja occupe.',flush=True);return
     stop=threading.Event()
     def monitor():
         try:sys.stdin.buffer.read(1)
         finally:stop.set()
     threading.Thread(target=monitor,daemon=True).start()
     count=0
-    def status(phase,count=None):
-        save(CACHE/'status.json',dict(phase=phase,cached=count if count is not None else len(list(CACHE.glob('*.npz'))),updated=time.time(),run_id=os.environ.get('CS_WORKER_RUN_ID',''),dino=DINO,depth=DEPTH))
+    def status(phase,count=None,error=None):
+        save(CACHE/'status.json',dict(phase=phase,cached=count if count is not None else len(list(CACHE.glob('*.npz'))),updated=time.time(),run_id=os.environ.get('CS_WORKER_RUN_ID',''),dino=DINO,depth=DEPTH,error=error))
     def paused():
         try:return json.loads((ROOT/'local'/'mobile'/'control.json').read_text(encoding='utf-8')).get('pause_requested') is True
         except (OSError,ValueError,AttributeError):return False
     try:
+        status('IMPORTING')
         torch.set_num_threads(2);torch.set_num_interop_threads(1)
         from transformers import AutoModel,AutoImageProcessor,AutoModelForDepthEstimation
-        status('LOADING')
+        status('LOADING_DINO');print('Professeurs : chargement DINOv2.',flush=True)
         dino=AutoModel.from_pretrained(DINO,revision=DINO_REV,trust_remote_code=False,use_safetensors=True).eval()
+        status('LOADING_DEPTH');print('Professeurs : chargement Depth Anything.',flush=True)
         depth_processor=AutoImageProcessor.from_pretrained(DEPTH,revision=DEPTH_REV,trust_remote_code=False)
         depth=AutoModelForDepthEstimation.from_pretrained(DEPTH,revision=DEPTH_REV,trust_remote_code=False,use_safetensors=True).eval()
+        print('Professeurs : deux modeles charges, analyse locale.',flush=True)
+        rows=[];next_scan=0.;failed=set()
         mean=torch.tensor([.485,.456,.406])[None,:,None,None];std=torch.tensor([.229,.224,.225])[None,:,None,None]
         while not stop.is_set():
             if paused():status('PAUSED');stop.wait(3);continue
             if shutil.disk_usage(CACHE).free<MIN_FREE:status('DISK_LOW');stop.wait(60);continue
-            rows=[r for r in valid_records(read_state()) if r['split']=='train']
-            pending=[r for r in rows if target_path(r) is not None and not target_path(r).is_file()]
-            count=len(rows)-len(pending)
+            if time.monotonic()>=next_scan:
+                status('SCANNING')
+                rows=[r for r in valid_records(read_state()) if r['split']=='train' and target_path(r) is not None]
+                next_scan=time.monotonic()+120;failed.clear()
+            pending=[r for r in rows if not target_path(r).is_file() and r['id'] not in failed]
+            count=sum(target_path(r).is_file() for r in rows)
+            try:
+                priority=json.loads((CACHE/'priority.json').read_text(encoding='utf-8')).get('ids',[])
+                rank={ident:i for i,ident in enumerate(priority)}
+                pending.sort(key=lambda r:rank.get(r['id'],len(rank)))
+            except (OSError,ValueError,TypeError,AttributeError):pass
             status('ANALYSING' if pending else 'READY',count)
             if not pending:stop.wait(30);continue
             for row in pending[:16]:
@@ -118,12 +138,13 @@ def run():
                     p=target_path(row);tmp=p.with_suffix('.tmp')
                     with tmp.open('wb') as out:np.savez_compressed(out,features=a,depth=b)
                     tmp.replace(p);count+=1;status('ANALYSING',count)
-                except (OSError,ValueError,RuntimeError) as exc:print('Reference professeur ignoree : '+type(exc).__name__,flush=True)
+                except (OSError,ValueError,RuntimeError) as exc:
+                    failed.add(row['id']);print('Reference professeur ignoree : '+type(exc).__name__,flush=True)
             stop.wait(1)
         status('STOPPED',count)
     except Exception as exc:
-        status('UNAVAILABLE')
-        print('Professeurs V13 indisponibles : '+type(exc).__name__+' ; apprentissage sans professeur continue.',flush=True)
+        status('UNAVAILABLE',error=type(exc).__name__)
+        print('Professeurs indisponibles : '+type(exc).__name__+' : '+str(exc)[:400]+' ; apprentissage sans professeur continue.',flush=True)
     finally:guard.close()
 
 if __name__=='__main__':run()
