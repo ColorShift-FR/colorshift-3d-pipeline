@@ -158,15 +158,15 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False,prepared
     metrics['hr_level']=0
     if target.shape[-1]>=512 and rng is not None and manual:
         # Use the same coordinates as tiled inference.
-        native=target
+        native_target=target
         base=pred
         pose=cameras(device)[j:j+1]
         seed=rng.randrange(2**30)
-        hr,level=patch_loss(model,base,pose,native,random.Random(seed),last_only=validation,joint=not validation,patches=2 if validation or not native else 1,full_512=True)
+        hr,level=patch_loss(model,base,pose,native_target,random.Random(seed),last_only=validation,joint=not validation,patches=2 if validation or not native else 1,full_512=True)
         metrics['hr_level']=level
         if level:
             if validation and level==3:
-                baseline,_=patch_loss(model,base,pose,native,random.Random(seed),baseline=True,last_only=True,patches=2,full_512=True)
+                baseline,_=patch_loss(model,base,pose,native_target,random.Random(seed),baseline=True,last_only=True,patches=2,full_512=True)
                 metrics['hr_loss']=float(hr);metrics['hr_baseline']=float(baseline)
             elif not validation:loss=loss+hr
     if not validation and not manual:loss=.35*loss
@@ -438,7 +438,7 @@ def main():
                 next_real=loader_pool.submit(real_tensors,real_schedule[0],'cpu',True) if tr else None
                 for i in range(steps):
                     opt.zero_grad(set_to_none=True)
-                    hr_level=0;teacher_used=False
+                    hr_level=0;teacher_used=False;extra_native=False
                     if tr and i%3!=2:
                         ex=real_schedule[real_index%len(real_schedule)]
                         prepared=next_real.result()
@@ -465,16 +465,21 @@ def main():
                         loss=appearance(pred,target)+4*calibrated_geometry_loss(pred,target)+3*geom+.25*F.cross_entropy(logits,indices);kind='volume + 3 angles calibres'
                         # Periodic camera-conditioned 512 path supervision from calibrated
                         # targets: compare only at their true resolution, never fabricated detail.
-                        if synthetic_index%4==0:
-                            high=model(refs,cam[:,:1],poses,resolution=512)[0]
-                            loss=loss+.5*appearance(F.interpolate(high,size=target.shape[-2:],mode='area'),target[:1])
+                        extra_native=synthetic_index%4==0
                     if not torch.isfinite(loss):raise ValueError('Nonfinite V5 loss')
-                    loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True);opt.step()
+                    loss.backward();reported=float(loss.detach())
+                    if extra_native:
+                        # Recompute after the first graph is released to bound memory.
+                        high=model(refs,cam[:,:1],poses,resolution=512)[0]
+                        native_loss=.5*appearance(F.interpolate(high,size=target.shape[-2:],mode='area'),target[:1])
+                        if not torch.isfinite(native_loss):raise ValueError('Nonfinite native loss')
+                        native_loss.backward();reported+=float(native_loss.detach());del high,native_loss
+                    torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True);opt.step()
                     if teacher_used:teacher_updates+=1
                     if hr_level:
                         model.hr_steps[:hr_level]+=1;model.joint_hr_steps[:hr_level]+=1
-                    print(f'Photo V14 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {float(loss.detach()):.4f}',flush=True)
-                    dashboard(batch=i+1,batches=steps,train_loss=float(loss.detach()),collection_retry_seconds=0)
+                    print(f'Photo V14 | {i+1}/{steps} | {kind} | niveau HR {hr_level} | perte {reported:.4f}',flush=True)
+                    dashboard(batch=i+1,batches=steps,train_loss=reported,collection_retry_seconds=0)
             opt.zero_grad(set_to_none=True)
             dashboard(phase='VALIDATION')
             metrics=evaluate(model,manifest,prior['validation'],val,device,perceptual)
