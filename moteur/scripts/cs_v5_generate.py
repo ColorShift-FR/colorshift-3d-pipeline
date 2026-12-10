@@ -4,9 +4,10 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 import torch
-from cs_v4_models import VIEWS20,INDICES,MeshV3,PRIMARY,pose_features,MAX_REFS
-from photo.network_v5 import VERSION,PhotoV5,all_views,iter_2k
-from photo.losses_v5 import view_quality
+from cs_v4_models import MeshV3,PRIMARY,pose_features,MAX_REFS
+from photo.views9 import VIEWS9 as VIEWS20,INDICES9 as INDICES
+from photo.network_v5 import VERSION,PhotoV5,all_views9 as all_views,iter_2k9 as iter_2k
+from photo.losses_v5 import view_quality9 as view_quality
 from photo.data_v5 import rgba,reference
 from cs_v5_train import WEIGHTS,MODE,METRICS_VERSION,ready
 from cs_v3_catalog import build,search,MANIFEST,normalize
@@ -24,9 +25,9 @@ def pair():
     if c.get('version')!=VERSION or c.get('dataset')!=ds or c.get('training_mode')!=MODE:return None
     return WEIGHTS,ds
 def load_model(folder,ds,stage,device):
-    c=torch.load(folder/(stage+'.pt'),map_location='cpu',weights_only=True)
+    c=torch.load(folder/('mesh9.pt' if stage=='mesh' else stage+'.pt'),map_location='cpu',weights_only=True)
     if c.get('version')!=VERSION or c.get('dataset')!=ds or c.get('stage')!=stage or c.get('origin')!='COLORSHIFT_RANDOM_INIT':raise ValueError('Incompatible V5 weights')
-    model=PhotoV5() if stage=='photo' else MeshV3()
+    model=PhotoV5() if stage=='photo' else MeshV3(view_count=9)
     if stage=='photo':model.load_compatible(c['weights'])
     else:model.load_state_dict(c['weights'])
     return model.eval().to(device)
@@ -59,11 +60,11 @@ def exact_row(name):
     return rows[0] if len(rows)==1 else None
 def check_views(views):
     # Minimum structural checks only; these do NOT verify identity or photorealism.
-    if views.ndim!=4 or views.shape[:2]!=(20,4) or not torch.isfinite(views).all():return False
+    if views.ndim!=4 or views.shape[:2]!=(9,4) or not torch.isfinite(views).all():return False
     masks=(views[:,3]+1)/2>.5
     if not bool(((masks.float().mean((1,2))>.035)&(masks.float().mean((1,2))<.85)).all()):return False
     if bool(masks[:,0,:].any() or masks[:,-1,:].any() or masks[:,:,0].any() or masks[:,:,-1].any()):return False
-    if torch.mean(torch.abs(views[0]-views[3])).item()<.006:return False
+    if torch.mean(torch.abs(views[0]-views[4])).item()<.006:return False
     return True
 def main():
     p=argparse.ArgumentParser();p.add_argument('--vehicle',required=True);p.add_argument('--folder',type=Path,required=True);p.add_argument('--reference',type=Path,action='append',default=[]);p.add_argument('--interactive',action='store_true');p.add_argument('--carimages',action='store_true');p.add_argument('--render-exact',action='store_true');p.add_argument('--render-resolution',type=int,default=1024);a=p.parse_args()
@@ -91,7 +92,7 @@ def main():
             else:
                 for i,j in enumerate(INDICES):shutil.copyfile(safe_path(MANIFEST.parent,row['images'][j]),out/f'{i:02d}.png')
             report['photo_source']='EXACT_REVIEWED_GEOMETRY_RENDER';report['reference_identity']='EXACT_CATALOG_MATCH'
-            views=torch.stack([image_tensor(out/f'{i:02d}.png') for i in range(20)])
+            views=torch.stack([image_tensor(out/f'{i:02d}.png') for i in range(9)])
         else:
             paths=list(a.reference)
             input_poses=[pose_features(p) for p in PRIMARY[:len(paths)]]
@@ -154,7 +155,7 @@ def main():
                     bases.append(base)
                     actual.append(torch.nn.functional.interpolate(high[None],size=(256,256),mode='area')[0])
                     del high
-                    print(f'Photo 2K : {i+1}/20',flush=True)
+                    print(f'Photo 2K : {i+1}/9',flush=True)
                 views=torch.stack(bases)
                 report['photo_2k_quality']=view_quality(torch.stack(actual))
             else:
@@ -171,17 +172,17 @@ def main():
         report['photo_quality']=view_quality(views)
         report['structural_gate_passed']=check_views(views) and (bool(row) or (report['photo_quality']['passed'] and report.get('photo_2k_quality',{}).get('passed',False)))
         if not report['structural_gate_passed']:
-            print('20 vues conservees pour diagnostic ; reconstruction bloquee (controle structurel).',flush=True)
+            print('9 vues conservees pour diagnostic ; reconstruction bloquee (controle structurel).',flush=True)
             return finish(2,'PHOTO_DRAFT_REJECTED')
         if active is None:
-            print('20 vues disponibles ; poids 3D V4 non entraines.',flush=True)
+            print('9 vues disponibles ; poids 3D V4 non entraines.',flush=True)
             return finish(3,'PHOTO_READY_MESH_REQUIRED')
         if not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
         folder,ds=active
-        if not ready(report['photo_validation']) or not (folder/'mesh.pt').is_file():
-            print('20 photos conservees ; validation Photo globale ou poids 3D insuffisants.',flush=True)
+        if not ready(report['photo_validation']) or not (folder/'mesh9.pt').is_file():
+            print('9 photos conservees ; validation Photo globale ou poids 3D insuffisants.',flush=True)
             return finish(3,'PHOTO_READY_MESH_REQUIRED')
-        mesh_info=torch.load(folder/'mesh.pt',map_location='cpu',weights_only=True)
+        mesh_info=torch.load(folder/'mesh9.pt',map_location='cpu',weights_only=True)
         if mesh_info.get('metrics_version')!=METRICS_VERSION or mesh_info.get('photo_cycle')!=report['photo_cycle']:
             print('3D suspendue : poids non adaptes a cette version Photo.',flush=True)
             return finish(3,'MESH_ADAPTATION_REQUIRED')
@@ -190,16 +191,16 @@ def main():
         with torch.inference_mode():vox=model(views[None].to('cuda')).sigmoid()[0].cpu().numpy()
         np.save(out/'occupancy-probabilities.npy',vox)
         if not vox.min()<.5<vox.max():return finish(2,'MESH_DRAFT_REJECTED')
-        consistency=check_consistency(vox,views.cpu().numpy())
+        consistency=check_consistency(vox,views.cpu().numpy(),camera_views=VIEWS20)
         report['mesh_view_consistency']=consistency
         if not consistency['passed']:
-            print('Reconstruction rejetee : incoherence des silhouettes 3D / 20 vues. Images conservees.',flush=True)
+            print('Reconstruction rejetee : incoherence des silhouettes 3D / 9 vues. Images conservees.',flush=True)
             return finish(2,'MESH_CONSISTENCY_REJECTED')
         verts,faces,_,_=marching_cubes(np.pad(vox,1),level=.5,gradient_direction='descent')
         export_glb(out/'draft.glb',(verts-1)/(vox.shape[0]-1)-.5,faces)
         subprocess.run(['node',str(ROOT/'scripts/validate.cjs'),str(out/'draft.glb')],check=True)
         report['triangles']=len(faces)
-        print('20 vues et brouillon GLB non qualifie : '+str(out),flush=True)
+        print('9 vues et brouillon GLB non qualifie : '+str(out),flush=True)
         return finish(2,'GENERATED_DRAFT')
     except Exception as e:
         report['error_type']=type(e).__name__;finish(1,'FAILED');raise
