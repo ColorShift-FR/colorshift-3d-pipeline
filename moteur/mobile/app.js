@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 let offset=0,mode='pending',snapshot=null,gallerySnapshot=null,active='dashboard',busy=false,signedIn=false,programSubmitting=false;
-let previewOptions=[];
+let previewOptions=[],previewPending=false;
 const notice=s=>{$('notice').textContent=s};
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function showLogin(){signedIn=false;$('workspace').hidden=true;$('login').hidden=false;$('connection').textContent='Connexion requise';$('ref-list').replaceChildren();snapshot=null;gallerySnapshot=null;$('view-grid').replaceChildren()}
@@ -115,7 +115,7 @@ async function refs(){
 }
 
 async function loadPreviewChoice(){
-    const data=await request('/api/preview-choice');previewOptions=data.options||[];
+    const data=await request('/api/preview-choice');previewOptions=data.options||[];previewPending=data.pending;
     const r=data.result||{},q=data.request||{};
     $('preview-current').textContent=r.group?'Affiché : '+r.group+(r.cycle?' · cycle '+r.cycle:''):'Référence actuelle non identifiée';
     $('preview-request').textContent=data.pending?'Choix enregistré : '+(q.group|| (q.mode==='next'?'autre référence':'rotation automatique'))+' · prochain cycle':r.state==='unavailable'?'Choix indisponible : aperçu automatique utilisé.':r.mode==='group'||r.mode==='next'?'Référence sélectionnée':'Rotation automatique';
@@ -164,4 +164,7 @@ $('feedback-form').onsubmit=e=>{e.preventDefault();safe(async()=>{
 })};
 $('logout').onclick=()=>safe(async()=>{await request('/api/logout',{});showLogin();notice('Déconnecté')});
 safe(status);
-setInterval(()=>{if(signedIn&&!document.hidden&&active==='dashboard'&&!busy&&!programSubmitting){busy=true;safe(status).finally(()=>{busy=false})}},4000);
+setInterval(()=>{if(signedIn&&!document.hidden&&!busy&&!programSubmitting){
+    if(active==='dashboard'){busy=true;safe(status).finally(()=>{busy=false})}
+    else if(active==='gallery'&&previewPending){busy=true;safe(async()=>{await loadPreviewChoice();if(!previewPending){await status();await gallery()}}).finally(()=>{busy=false})}
+}},4000);
