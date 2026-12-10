@@ -6,8 +6,8 @@ Première version web installable sur iPhone. Aucun calcul neuronal local sur iO
 
 - Attendre la sauvegarde du cycle courant, puis arrêter le worker avec `moteur/outils/ARRETER.bat`.
 - Exécuter `MISE_A_JOUR.bat`, puis `ENTRAINER.bat` comme d'habitude (conserver l'activation LPIPS/DINO si configurée).
-- Lancer `MOBILE.bat` dans une **deuxième fenêtre**. Le serveur ne prend pas le verrou d'entraînement et n'installe aucune dépendance supplémentaire.
-- Noter le code privé aléatoire affiché par la console Mobile. Il change à chaque démarrage du serveur. Ne pas l'envoyer sur GitHub ou dans une conversation.
+- Lancer `MOBILE.bat` dans une **deuxième fenêtre**. Le superviseur Mobile reste indépendant de l'entraînement. Si LPIPS/DINO étaient activés, lancer Mobile depuis PowerShell avec `$env:COLORSHIFT_PERCEPTUAL='1'` afin que les prochains démarrages à distance héritent de ce réglage. Le serveur n'installe aucune dépendance supplémentaire.
+- Noter le code privé aléatoire affiché par la console Mobile. Il change à chaque lancement manuel de MOBILE.bat, mais reste identique lors d'un rechargement automatique après mise à jour. Ne pas l'envoyer sur GitHub ou dans une conversation.
 - Test PC : ouvrir `http://127.0.0.1:8765/` et saisir le code.
 
 ## 2. Accès distant privé (Tailscale Serve)
@@ -37,15 +37,16 @@ Fermer la console Mobile ou Ctrl+C coupe le service. Le PC doit rester allumé e
 
 - Suivi des cycles et du batch, pertes, nombre de références, exercices 2K, angles, détails, textures, validation et état de la porte 3D. Actualisation toutes les 10 secondes à l'écran ; un suivi ancien n'est pas assimilé à un apprentissage actif.
 - Photos : original réduit et masque, modèle, résolution, provenance, licence ; avis accepté, refusé (motif), annulation. Un refus mobile est ajouté aux exclusions lors du prochain chargement des références. Les fichiers et poids existants sont conservés ; l'annulation ne lève pas les autres exclusions (manuelles, légales ou automatiques). L'approbation est un avis humain, pas un certificat d'identité ou de licence.
-- Pilotage : demander une pause à la frontière entre deux cycles, avec les checkpoints du cycle précédent conservés, puis autoriser la reprise. La pause persiste dans un fichier local, y compris si le worker est relancé. En cas de pause réseau déjà en cours, la reprise peut attendre la fin de ce délai. Pas de démarrage à distance d'un worker arrêté, pas de commande shell, pas d'arrêt brutal.
+- Pilotage : demander une pause temporaire entre les cycles puis reprendre ; le programme reste ouvert. Le panneau **Programmes Windows** permet aussi d'arrêter réellement l'apprentissage après sauvegarde, de lancer l'apprentissage arrêté, de relancer, de mettre à jour à l'arrêt, ou d'enchaîner arrêt → mise à jour → relance. La requête est liée à l'identifiant unique du worker ; elle ne supprime pas le verrou et ne tue aucun processus. Le worker quitte lui-même et libère son verrou. Les opérations sont sérialisées, et les scripts Windows utilisent un verrou système de fichier partagé entre lancement et mise à jour.
+- Mise à jour : uniquement la branche main du dépôt existant, fast-forward, avec refus des modifications locales et absence de relance en cas d'échec. Les commandes sont fixes, sans arguments shell fournis par le client. Après mise à jour, le superviseur recharge le serveur Mobile ; se reconnecter avec le même code si demandé. Les résultats restent enregistrés localement. Un arrêt n'est confirmé qu'après disparition du verrou ; un worker ancien, un verrou bloqué ou une installation nécessaire demandent une intervention sur le PC. Les démarrages à distance ne lancent pas l'installation interactive. Le mode DEMARRER.bat (choix interactif du véhicule) n'est pas piloté par cette version.
 - Galerie : vingt vues effectivement générées par le PC, sélection d'une vue, signalement du défaut, atelier visuel complet (dont diagnostic 3D rotatif si disponible), photo 2K d'exemple et téléchargement GLB si disponible. Les signalements sont liés au hash de la galerie ; une galerie périmée est refusée. Les images signalées sont conservées pour analyse.
 - Pas de fonction hors ligne ni d'entraînement neuronal sur iPhone ; les signalements de vues ne modifient pas encore les pertes du modèle. La collecte et l'entraînement restent effectués par le PC.
 
 ## 4. Données locales
 
-`local/mobile/reviews/` : un fichier JSON par identifiant Commons ; `local/mobile/feedback/` : motif, numéro de vue, hash de galerie et copie PNG de la vue ; `local/mobile/control.json` : pause demandée. Ces fichiers restent dans local/ non versionné. Aucune écriture directe du journal de collecte ou du fichier de poids.
+`local/mobile/reviews/` : un fichier JSON par identifiant Commons ; `local/mobile/feedback/` : motif, numéro de vue, hash de galerie et copie PNG de la vue ; `local/mobile/control.json` : pause demandée. `local/mobile/stop.json` : demande d'arrêt liée au PID et au jeton du worker ; `local/mobile/program-state.json` : état de la commande ; `local/mobile/program.log` : sortie des scripts lancés à distance, à consulter sur le PC. Ces fichiers restent dans local/ non versionné. Aucune écriture directe du journal de collecte ou du fichier de poids.
 
-Le serveur n'expose que les routes prévues, avec un code de session aléatoire, cookie HttpOnly/SameSite Strict/Secure sur HTTPS, contrôle d'origine des écritures, pas de CORS et pas de chemin arbitraire. Tailscale doit rester privé. Ce prototype n'est pas conçu pour un service public multi-utilisateur.
+Le serveur n'expose que les routes prévues, avec un code de session aléatoire, cookie HttpOnly/SameSite Strict/Secure sur HTTPS, contrôle d'origine des écritures, pas de CORS et pas de chemin arbitraire. Seules les commandes de cycle de vie explicitement listées peuvent exécuter les scripts Windows du dépôt. Tailscale doit rester privé. Ce prototype n'est pas conçu pour un service public multi-utilisateur.
 
 ## 5. Vérifications
 
@@ -55,3 +56,7 @@ Depuis la racine :
 ```
 
 Les tests couvrent les routes privées, les refus de requêtes externes, les exclusions réellement lues par le collecteur, les commandes de pause/reprise et les signalements associés à une galerie. Les essais réels iPhone/Windows/Tailscale restent à effectuer.
+
+## Mise à niveau depuis Mobile V1
+
+Une dernière mise à jour manuelle est requise : arrêter l'ancien worker après sauvegarde, fermer l'ancienne console MOBILE, lancer MISE_A_JOUR.bat, puis relancer MOBILE.bat et ENTRAINER.bat (ou utiliser le nouveau bouton Démarrer). Les workers et serveurs déjà en mémoire ne reçoivent pas les nouveaux mécanismes avant leur redémarrage. L'adresse Tailscale ne change pas. Le nouveau serveur demande un nouveau code lors de cette installation manuelle.
