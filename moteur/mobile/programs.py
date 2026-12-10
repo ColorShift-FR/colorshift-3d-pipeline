@@ -37,7 +37,7 @@ class Programs:
         if old.get('phase') in ('done','error'):self.state.update({k:old[k] for k in self.state if k in old})
         elif old.get('busy'):self.state.update(phase='error',message='Commande interrompue ; vérifier le traitement avant de recommencer.')
         self.reload_pending=False
-        self.child=None
+        self.child=None;self.launch_id=None
     def worker(self):
         if not self.lock.exists():return None
         row=read_dict(self.lock)
@@ -72,8 +72,10 @@ class Programs:
         self.set_state(phase='stopping',message='Arrêt demandé à la prochaine sauvegarde')
         write_dict(self.stop_file,{'pid':worker['pid'],'run_id':worker['run_id'],'requested':time.time()})
         deadline=time.monotonic()+STOP_TIMEOUT
-        while self.lock.exists():
-            if self.worker()!=worker:raise ProgramError('Le traitement a changé : opération interrompue.')
+        while True:
+            current=self.worker()
+            if current is None:break
+            if current!=worker:raise ProgramError('Le traitement a changé : opération interrompue.')
             if time.monotonic()>=deadline:
                 raise ProgramError('Arrêt non confirmé ; aucune mise à jour effectuée. Vérifier le PC.')
             time.sleep(2)
@@ -93,7 +95,8 @@ class Programs:
         self.log.parent.mkdir(parents=True,exist_ok=True)
         env={**os.environ,'CS_MOBILE_NONINTERACTIVE':'1','GIT_TERMINAL_PROMPT':'0','GCM_INTERACTIVE':'Never','GH_PROMPT_DISABLED':'1','PYTHONUTF8':'1'}
         # The worker must not inherit mobile authentication secrets.
-        for key in ('CS_MOBILE_PASSWORD','CS_MOBILE_SESSION'):env.pop(key,None)
+        for key in ('CS_MOBILE_PASSWORD','CS_MOBILE_SESSION','CS_MOBILE_LAUNCH_ID','CS_NESTED_INSTALL'):env.pop(key,None)
+        if action=='train':env['CS_MOBILE_LAUNCH_ID']=self.launch_id
         with self.log.open('ab') as out:
             out.write(('\n--- '+action+' '+time.strftime('%Y-%m-%d %H:%M:%S')+' ---\n').encode())
             return subprocess.Popen(self.command(action),cwd=self.repo,env=env,stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,
@@ -110,14 +113,15 @@ class Programs:
         self.set_state(phase='starting',message='Démarrage de l’apprentissage')
         self.stop_file.unlink(missing_ok=True)
         write_dict(self.pause_file,{'pause_requested':False,'updated':time.time()})
+        self.launch_id=secrets.token_hex(16)
         self.child=self.spawn('train')
         deadline=time.monotonic()+START_TIMEOUT
         while True:
             code=self.child.poll()
             if code is not None:raise ProgramError(f'Démarrage interrompu (code {code}). Voir le journal local.')
             worker=self.worker()
-            if worker and worker['mode']=='train' and worker['pid'] and worker.get('run_id'):return
-            if worker:raise ProgramError('Un autre traitement a pris le verrou.')
+            if worker and worker['mode']=='train' and worker['pid'] and worker.get('run_id')==self.launch_id:return
+            if worker and worker['mode']!='unknown':raise ProgramError('Un autre traitement a pris le verrou.')
             if time.monotonic()>=deadline:
                 raise ProgramError('Démarrage non confirmé ; vérifier le journal local. Aucun second démarrage automatique.')
             time.sleep(1)
@@ -125,6 +129,17 @@ class Programs:
         if self.child is not None:
             try:self.child.wait(timeout=60)
             except subprocess.TimeoutExpired:raise ProgramError('Le programme précédent termine encore son exécution.')
+        # A manually launched PowerShell wrapper can still be flushing incidents
+        # after its worker lock is removed. Wait for its exclusive OS file handle.
+        guard=self.local/'operation.lock'
+        deadline=time.monotonic()+60
+        while guard.exists():
+            try:
+                with guard.open('rb'):pass
+                break
+            except PermissionError:
+                if time.monotonic()>=deadline:raise ProgramError('Le programme Windows termine encore son exécution.')
+                time.sleep(2)
     def run(self,action):
         updated=False
         try:
