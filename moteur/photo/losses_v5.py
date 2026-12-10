@@ -131,3 +131,21 @@ def view_quality9(views):
     fraction=float(ok.float().mean());detail=float(per.mean());minimum=float(per.min());diversity=float(distance.mean())
     return dict(passed=framing and bool(ok[-4:].all()) and fraction>=.8 and diversity>=.04 and detail>=.015 and minimum>=.008,
                 diversity=diversity,detail=detail,detail_min=minimum,angle_fraction=fraction,framing=framing)
+
+def calibrated_geometry_loss(pred,target):
+    """Match camera-dependent foreground geometry and ordered view changes.
+    Differences must agree with the actual calibrated target, not random noise.
+    """
+    p,t=resize(pred,64),resize(target,64)
+    pa,ta=(p[:,3:4]+1)/2,(t[:,3:4]+1)/2
+    mask=F.l1_loss(pa,ta)+1-((2*(pa*ta).sum((1,2,3))+1)/(pa.sum((1,2,3))+ta.sum((1,2,3))+1)).mean()
+    # Row and column projections preserve length, width, and roof footprint.
+    profiles=F.l1_loss(pa.mean(-1),ta.mean(-1))+F.l1_loss(pa.mean(-2),ta.mean(-2))
+    changes=[];rank=[]
+    for i in range(len(p)):
+        for j in range(i+1,len(p)):
+            changes.append(F.l1_loss(p[i]-p[j],t[i]-t[j]))
+            direct=((p[i]-t[i]).abs().mean()+(p[j]-t[j]).abs().mean())/2
+            swapped=((p[i]-t[j]).abs().mean()+(p[j]-t[i]).abs().mean())/2
+            rank.append(F.relu(.5*(t[i]-t[j]).abs().mean()+direct-swapped))
+    return 2*mask+4*profiles+(torch.stack(changes).mean()+2*torch.stack(rank).mean() if changes else 0.)
