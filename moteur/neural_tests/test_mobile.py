@@ -108,3 +108,22 @@ class MobileTests(unittest.TestCase):
         self.assertFalse(self.store.preview_selection()['pending'])
         self.assertEqual(self.req('/api/preview-choice',{'mode':'next'},cookie=cookie)[0],202)
         self.assertTrue(self.store.preview_selection()['pending'])
+    def test_session_survives_reload_but_not_logout_or_new_launcher(self):
+        from mobile.server import ReloadSession
+        path=self.local/'mobile'/'session-epoch.json'
+        self.http.reload_session=ReloadSession(self.http.password,path)
+        cookie=self.login()
+        self.assertEqual(self.req('/api/status',cookie=cookie)[0],200)
+        # Simulate the server being recreated by the same supervisor.
+        self.http.reload_session=ReloadSession(self.http.password,path)
+        self.assertEqual(self.req('/api/status',cookie=cookie)[0],200)
+        self.assertEqual(self.req('/api/logout',{},cookie=cookie)[0],200)
+        self.http.reload_session=ReloadSession(self.http.password,path)
+        self.assertEqual(self.req('/api/status',cookie=cookie)[0],401)
+        new_cookie=self.login()
+        self.assertNotEqual(cookie,new_cookie)
+        self.http.reload_session=ReloadSession('new-launcher-secret',path)
+        self.assertEqual(self.req('/api/status',cookie=new_cookie)[0],401)
+        stored=json.loads(path.read_text())
+        self.assertEqual(set(stored),{'nonce'})
+        self.assertNotIn(self.http.password,path.read_text())
