@@ -44,7 +44,7 @@ def prepared_inputs(paths):
         image,_=detector.results.pop(str(path))
         a=np.array(image.convert('RGBA'),dtype=np.float32)/255
         a[:,:,:3]*=a[:,:,3:4]
-        result.append(reference(torch.nn.functional.interpolate((torch.from_numpy(a.transpose(2,0,1).copy())*2-1)[None],size=(256,256),mode='bilinear',align_corners=False,antialias=True)[0]))
+        result.append(reference(torch.nn.functional.interpolate((torch.from_numpy(a.transpose(2,0,1).copy())*2-1)[None],size=(512,512),mode='bilinear',align_corners=False,antialias=True)[0]))
     del detector;torch.cuda.empty_cache()
     return torch.stack(result)[None]
 def save_view(path,t):
