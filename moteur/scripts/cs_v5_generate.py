@@ -9,6 +9,7 @@ from photo.views9 import VIEWS9 as VIEWS20,INDICES9 as INDICES
 from photo.network_v5 import VERSION,PhotoV5,all_views9 as all_views,iter_2k9 as iter_2k
 from photo.losses_v5 import view_quality9 as view_quality
 from photo.data_v5 import rgba,reference
+from photo.output_image import BACKGROUND,save_photo_pair,flatten_image
 from cs_v5_train import WEIGHTS,MODE,METRICS_VERSION,ready
 from cs_v3_catalog import build,search,MANIFEST,normalize
 from cs_v4_train import ref_tensor
@@ -49,10 +50,7 @@ def prepared_inputs(paths):
     del detector;torch.cuda.empty_cache()
     return torch.stack(result)[None]
 def save_view(path,t):
-    t=(t.cpu()+1)/2;alpha=t[3:4].clamp(0,1)
-    rgb=torch.where(alpha>1e-4,t[:3]/alpha.clamp_min(1e-4),torch.zeros_like(t[:3]))
-    im=torch.cat([rgb.clamp(0,1),alpha],0)
-    Image.fromarray((im.permute(1,2,0).numpy()*255).round().astype('uint8'),'RGBA').save(path)
+    save_photo_pair(path,t)
 def exact_row(name):
     if not MANIFEST.is_file():return None
     try:data=load_manifest(MANIFEST)
@@ -94,6 +92,11 @@ def main():
                 for i,j in enumerate(INDICES):shutil.copyfile(safe_path(MANIFEST.parent,row['images'][j]),out/f'{i:02d}.png')
             report['photo_source']='EXACT_REVIEWED_GEOMETRY_RENDER';report['reference_identity']='EXACT_CATALOG_MATCH'
             views=torch.stack([image_tensor(out/f'{i:02d}.png') for i in range(9)])
+            raw=out/'rgba';raw.mkdir(exist_ok=True)
+            for i in range(9):
+                path=out/f'{i:02d}.png'
+                shutil.copyfile(path,raw/path.name)
+                with Image.open(raw/path.name) as im:flatten_image(im).save(path)
         else:
             paths=list(a.reference)
             input_poses=[pose_features(p) for p in PRIMARY[:len(paths)]]
@@ -170,6 +173,9 @@ def main():
             del model,inputs;torch.cuda.empty_cache()
             report['photo_source']='COLORSHIFT_OWN_REFERENCE_CONDITIONED';report['reference_count']=len(paths)
         with Image.open(out/'00.png') as im:report['native_resolution']=list(im.size)
+        report['photo_background_rgb']=list(BACKGROUND)
+        report['photo_format']='RGB'
+        report['geometry_view_directory']='rgba'
         report['photo_quality']=view_quality(views)
         report['structural_gate_passed']=check_views(views) and (bool(row) or (report['photo_quality']['passed'] and report.get('photo_2k_quality',{}).get('passed',False)))
         if not report['structural_gate_passed']:
