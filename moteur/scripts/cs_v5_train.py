@@ -23,6 +23,7 @@ from cs_mesh_pretrain import practice as practice_mesh
 from cs_mesh_curriculum import cached_designs,photo_exercise
 from cs_teacher_cache import TeacherWorker,distill
 from cs_reference_pilot import PilotWorker
+from cs_cfv_auto import CFVWorker,attach as attach_cfv
 from cs_quality_restart import restart_once,MARKER
 from cs_reference_download import save
 from cs_training_dashboard import update as dashboard_update
@@ -168,7 +169,8 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False,prepared
         loss=loss+.25*lp+.2*(1-sim)
         metrics.update(lpips=float(lp.detach()),dino=float(sim.detach()))
     metrics['hr_level']=0
-    if target.shape[-1]>=512 and rng is not None and manual:
+    cfv_observed=not validation and not held and valid_index(ex[1].get('cfv_angle')) and not manual
+    if target.shape[-1]>=512 and rng is not None and (manual or cfv_observed):
         # Use the same coordinates as tiled inference.
         native_target=target
         base=pred
@@ -181,7 +183,7 @@ def real_loss(model,ex,device,perceptual=None,rng=None,validation=False,prepared
                 baseline,_=patch_loss(model,base,pose,native_target,random.Random(seed),baseline=True,last_only=True,patches=2,full_512=True)
                 metrics['hr_loss']=float(hr);metrics['hr_baseline']=float(baseline)
             elif not validation:loss=loss+hr
-    if not validation and not manual:loss=.35*loss
+    if not validation and not manual:loss=(.60 if valid_index(ex[1].get('cfv_angle')) else .35)*loss
     return loss,refs,poses,target,metrics
 def backward_real_batch(model,items,device,perceptual=None):
     """True batched forward for compatible unposed photos; full per-photo losses.
@@ -434,7 +436,7 @@ def main():
     turbo=AdaptiveBatch(device,max_batch=env_int('COLORSHIFT_PHOTO_BATCH',4,1,4),start=2)
     workers,depth=loader_settings()
     print(f'Turbo V16 : {workers} lecteurs CPU, file {depth}, lot Photo maximum {turbo.cap}.',flush=True)
-    with Collector(a.budget) as collector, TeacherWorker() as teachers, PilotWorker() as pilot:
+    with Collector(a.budget) as collector, TeacherWorker() as teachers, PilotWorker() as pilot, CFVWorker() as cfv:
         while not a.cycles or run<a.cycles:
             if not wait_for_mobile_resume():
                 print('ColorShift Mobile : arrêt demandé, poids sauvegardés conservés.',flush=True)
@@ -459,8 +461,10 @@ def main():
             except (OSError,ValueError,AttributeError):pass
             print(f'Collecte CPU parallele : {status} ; {len(rows)} photos locales.',flush=True)
             if mobile_stop_requested():return 130
-            pilot.observe_rows(rows);pilot.ensure();teachers.ensure()
+            pilot.observe_rows(rows);pilot.ensure();teachers.ensure();cfv.ensure()
             rows=attach_labels(rows,ANGLE_LABELS)
+            if os.environ.get('COLORSHIFT_CFV_AUTO','1')!='0':rows=attach_cfv(rows,ROOT/'local'/'mobile')
+            print(f"CFV : {sum(valid_index(r.get('cfv_angle')) for r in rows)} angles automatiques TRAIN.",flush=True)
             labelled_train=sum(angle(r) is not None and r['split']=='train' for r in rows)
             labelled_val=sum(angle(r) is not None and r['split']=='validation' for r in rows)
             print(f'Angles reels annotes : {labelled_train} TRAIN / {labelled_val} VALIDATION.',flush=True)
@@ -474,7 +478,7 @@ def main():
             rng.shuffle(annotated)
             annotated.sort(key=lambda ex:valid_index(ex[1].get('angle_index')),reverse=True)
             unknown=[ex for ex in visible if not valid_index(training_label(ex[1]))]
-            print(f'Supervision reelle : {len(annotated)} exercices avec angle manuel ou indice de titre ; {len(unknown)} reconstructions sans angle.',flush=True)
+            print(f'Supervision reelle : {len(annotated)} exercices avec angle manuel, CFV ou indice de titre ; {len(unknown)} reconstructions sans angle.',flush=True)
             real_schedule=[]
             for k in range(max(len(annotated),len(unknown))):
                 if k<len(annotated):real_schedule.append(annotated[k])
