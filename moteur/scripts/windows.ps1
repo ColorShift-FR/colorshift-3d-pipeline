@@ -194,6 +194,11 @@ try {
         }
         {$_ -in @('start','test','train','adddata','downloadrefs','registerrefs','prepare3d')} {
             Require-Idle
+            # A standalone CFV test may already have installed the only new
+            # requirement. Reconcile only the known prior installation stamp.
+            if((Test-Path -LiteralPath $Py) -and (Test-Path -LiteralPath $DependencyStamp) -and (Get-Content -LiteralPath $DependencyStamp -Raw) -ne (Dependency-Hash)){
+                & $Py (Join-Path $Root 'scripts\cs_dependency_stamp.py') $Root $DependencyStamp
+            }
             if(!(Test-Path -LiteralPath $Py) -or !(Test-Path -LiteralPath $DependencyStamp) -or (Get-Content -LiteralPath $DependencyStamp -Raw) -ne (Dependency-Hash)){
                 if($env:CS_MOBILE_NONINTERACTIVE -eq '1'){throw 'Dependances a installer sur le PC avant le demarrage distant.'}
                 Write-Host 'Installation initiale ou dependances modifiees.'
