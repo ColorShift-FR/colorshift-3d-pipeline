@@ -8,6 +8,7 @@ from skimage.measure import marching_cubes
 from cs_v4_models import all_views,VIEWS20,MAX_REFS
 from cs_v4_quality import check_consistency
 from generate_vehicle import export_glb
+from photo.output_image import tensor_image,BACKGROUND
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'local'/'apprentissage'
 STYLE="""*{box-sizing:border-box}body{margin:0;background:#101319;color:#e9edf4;font:15px system-ui,sans-serif}main{max-width:1280px;margin:auto;padding:28px}h1{font-size:28px;margin:0}h2{font-size:18px;margin:26px 0 12px}.muted{color:#a7afbf}.status{border:1px solid #48536a;background:#202632;padding:16px;border-radius:12px;margin:16px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:10px}.refs{grid-template-columns:repeat(auto-fit,minmax(160px,1fr));max-width:1040px}figure{margin:0;background:#20252f;border-radius:9px;overflow:hidden}figure img{display:block;width:100%;aspect-ratio:1;object-fit:contain;background:#313743}figcaption{padding:9px;font-size:12px;overflow-wrap:anywhere}a{color:#a9c7ff}canvas{width:100%;max-width:850px;display:block;background:#191e27;border-radius:12px;touch-action:none}button{padding:8px 14px;background:#283344;color:white;border:1px solid #58667d;border-radius:7px;cursor:pointer}p{line-height:1.55}"""
@@ -25,11 +26,6 @@ def init_preview(out=OUT,open_browser=True):
         try:webbrowser.open(p.resolve().as_uri())
         except Exception:pass
     print('Atelier visuel local : '+str(p.resolve()),flush=True)
-def tensor_image(t):
-    x=((t.detach().cpu().float()+1)/2).clamp(0,1)
-    if x.shape[0]==4:
-        a=x[3:4];x=torch.cat([torch.where(a>1e-4,x[:3]/a.clamp_min(1e-4),torch.zeros_like(x[:3])).clamp(0,1),a],0)
-    return Image.fromarray((x.permute(1,2,0).numpy()*255).round().astype(np.uint8))
 def figure(im,label):
     stream=io.BytesIO();im.save(stream,format='PNG');uri=base64.b64encode(stream.getvalue()).decode('ascii')
     return '<figure><img alt="" src="data:image/png;base64,'+uri+'"><figcaption>'+label+'</figcaption></figure>'
@@ -58,10 +54,10 @@ def publish_preview(photo,mesh,refs,poses,title,status,meta=None,out=OUT,view_fn
                 src=str(r.get('source_page',''))
                 if src.startswith('https://commons.wikimedia.org/'):label+=' · <a href="'+esc(src)+'">Source</a>'
             ref_fig.append(figure(tensor_image(t),label))
-        figs=[figure(tensor_image(t),f'{i+1:02d} · az {az}° / él {el}°') for i,(t,(az,el)) in enumerate(zip(views,camera_views))]
-        body='<div class="status"><strong>'+esc(title)+'</strong><p>'+esc(status)+'</p><p class="muted">Dernière création : '+esc(stamp)+'</p></div><h2>1. Références utilisées ('+str(len(ref_fig))+' / 5)</h2><div class="grid refs">'+''.join(ref_fig)+'</div><h2>2. IA Photo — '+str(len(camera_views))+' vues réellement générées</h2><div class="grid">'+''.join(figs)+'</div><h2>3. IA 3D — reconstruction des '+str(len(camera_views))+' vues</h2>'
+        figs=[figure(tensor_image(t,BACKGROUND),f'{i+1:02d} · az {az}° / él {el}°') for i,(t,(az,el)) in enumerate(zip(views,camera_views))]
+        body='<div class="status"><strong>'+esc(title)+'</strong><p>'+esc(status)+'</p><p class="muted">Dernière création : '+esc(stamp)+'</p></div><h2>1. Références utilisées ('+str(len(ref_fig))+' / 5)</h2><div class="grid refs">'+''.join(ref_fig)+'</div><h2>2. IA Photo — '+str(len(camera_views))+' vues réellement générées · fond gris uni</h2><div class="grid">'+''.join(figs)+'</div><h2>3. IA 3D — reconstruction des '+str(len(camera_views))+' vues</h2>'
         if hr_example is not None:
-            tmp=out/'photo-2k.tmp';tensor_image(hr_example).save(tmp,format='PNG');tmp.replace(out/'photo-2k.png')
+            tmp=out/'photo-2k.tmp';tensor_image(hr_example,BACKGROUND).save(tmp,format='PNG');tmp.replace(out/'photo-2k.png')
             body=body.replace('<h2>3. IA 3D', '<h2>Exemple Photo 2K — vue 01</h2><p><a href="photo-2k.png">Ouvrir la sortie 2048 × 2048</a> (expérimentale, raffinements appris)</p><h2>3. IA 3D')
         else:(out/'photo-2k.png').unlink(missing_ok=True)
         if heldout is not None:body+='<h2>Photo cible exclue des entrées (exercice de comparaison)</h2><div class="grid refs">'+figure(tensor_image(heldout),'Cible réelle ou procédurale selon exercice ; pose réelle inconnue')+'</div>'
