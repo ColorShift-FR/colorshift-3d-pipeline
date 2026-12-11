@@ -247,10 +247,11 @@ function pilotCard(r,options,i){
     }
     const names=Object.fromEntries(options.map(o=>[o.index,o.label]));
     const decisions={accepted:'Accepter',rejected:'Refuser',pending:'À contrôler',waiting:'Analyse en attente'};
-    const why={not_analysed:'Aucun avis IA pour le moment',complete:'Véhicule complet et qualité jugée suffisante',incomplete:'Véhicule potentiellement coupé',multiple_vehicles:'Véhicules superposés ou gênants',detail_or_interior:'Détail ou intérieur',blurry_or_obscured:'Flou ou obstruction',not_real_photo:'Photo réelle incertaine',uncertain_quality:'Qualité incertaine',reference_changed:'Référence modifiée'};
+    const why={basic_quality_pass:'Contrôles techniques passés ; obstruction non vérifiée',snow_obstruction:'Neige signalée dans le titre',low_resolution:'Résolution native insuffisante',uncertain_mask:'Détourage incertain',not_analysed:'Aucun avis IA pour le moment',complete:'Véhicule complet et qualité jugée suffisante',incomplete:'Véhicule potentiellement coupé',multiple_vehicles:'Véhicules superposés ou gênants',detail_or_interior:'Détail ou intérieur',blurry_or_obscured:'Flou ou obstruction',not_real_photo:'Photo réelle incertaine',uncertain_quality:'Qualité incertaine',reference_changed:'Référence modifiée'};
     c.append(pair,node('h3','Proposition IA : '+(decisions[r.decision]||'Inconnue')),node('p',why[r.reason]||r.reason,'muted'));
     c.append(node('p','Angle : '+(r.decision==='waiting'?'Non analysé':r.decision==='rejected'?'Non applicable':names[r.angle]||'Incertain après analyse'),r.angle==null?'muted':''));
     if(r.angle==null&&r.decision!=='rejected'&&r.candidate_angle!=null)c.append(node('p','Meilleure hypothèse non retenue : '+names[r.candidate_angle],'muted'));
+    if(typeof r.orientation_score==='number')c.append(node('p','Score orientation CFV : '+fmt(r.orientation_score)+' (non calibré)','muted'));
     if(typeof r.mirror_agrees==='boolean')c.append(node('p','Test miroir : '+(r.mirror_agrees?'cohérent':'désaccord')+' · marge '+fmt(r.angle_margin)+' (non calibrée)','muted'));
     if(r.manual_angle!=null)c.append(node('p','Angle humain déjà enregistré : '+names[r.manual_angle],'muted'));
     c.append(node('p','Avis actuel : '+(decisions[r.manual_decision]||'En attente')+' · aucune modification appliquée','muted'));
@@ -260,10 +261,10 @@ async function refs(){
     const pilot=mode==='pilot';
     $('accept-all').hidden=pilot;$('prev-page').hidden=pilot;$('next-page').hidden=pilot;
     if(pilot){
-        const r=await request('/api/reference-pilot');pilotPending=['NOT_STARTED','SCANNING','IMPORTING','DOWNLOADING','LOADING','ANALYSING','ERROR'].includes(r.phase);
-        const phase={NOT_STARTED:'À lancer avec le moteur',SCANNING:'Lecture du corpus',IMPORTING:'Initialisation des bibliothèques',DOWNLOADING:'Téléchargement des fichiers du professeur',LOADING:'Chargement du professeur en mémoire',ANALYSING:'Analyse en cours',READY:'Test terminé · aucune décision appliquée',PAUSED:'Interrompu · reprise au prochain démarrage',NO_REFERENCES:'Aucune référence admissible',ERROR:'Test indisponible'};
-        $('ref-count').textContent=(phase[r.phase]||r.phase)+' · '+r.items.length+' / '+(r.total||15)+' photos'+(r.phase==='DOWNLOADING'?' · fichiers '+r.files_done+' / 7 · '+r.current_file:'')+(r.error?' · '+r.error:'');
-        $('ref-list').replaceChildren(node('p','Test de 15 références maximum. Les décisions et angles proposés sont des estimations. Rien ne sera appliqué à l’apprentissage sans accord.','muted'),...[...r.items,...(r.waiting||[])].map((item,i)=>pilotCard(item,r.angle_options,i)));
+        const r=await request('/api/reference-pilot');pilotPending=['NOT_STARTED','SCANNING','IMPORTING','DOWNLOADING','LOADING','CFV_FEATURES','CFV_TRAINING','ANALYSING','ERROR'].includes(r.phase);
+        const phase={NOT_STARTED:'À lancer avec le moteur',SCANNING:'Lecture du corpus',IMPORTING:'Initialisation des bibliothèques',DOWNLOADING:'Téléchargement CFV',CFV_FEATURES:'Préparation des caractéristiques CFV',CFV_TRAINING:'Entraînement orientation CFV',LOADING:'Chargement du professeur en mémoire',ANALYSING:'Analyse en cours',READY:'Test terminé · aucune décision appliquée',PAUSED:'Interrompu · reprise au prochain démarrage',NO_REFERENCES:'Aucune référence admissible',ERROR:'Test indisponible'};
+        $('ref-count').textContent=(phase[r.phase]||r.phase)+' · '+r.items.length+' / '+(r.total||15)+' photos'+(['DOWNLOADING','CFV_FEATURES','CFV_TRAINING','LOADING'].includes(r.phase)?' · '+r.current_file+(r.files_total?' · '+r.files_done+' / '+r.files_total:''):'')+(r.error?' · '+r.error:'');
+        $('ref-list').replaceChildren(node('p','Car Full View · huit angles horizontaux, dessus non pris en charge. Qualité : contrôle technique indépendant, pas une certification. Rien ne sera appliqué à l’apprentissage sans accord.','muted'),...(r.cfv_metrics&&typeof r.cfv_metrics.accuracy==='number'?[node('p','Test CFV sur véhicules distincts : '+fmt(r.cfv_metrics.accuracy*100)+' % · seuil '+(r.cfv_metrics.qualified?'atteint':'non atteint'),'muted')]:[]),...[...r.items,...(r.waiting||[])].map((item,i)=>pilotCard(item,r.angle_options,i)));
         return
     }
     const r=await request('/api/reference-groups?offset='+offset+'&mode='+encodeURIComponent(mode));
