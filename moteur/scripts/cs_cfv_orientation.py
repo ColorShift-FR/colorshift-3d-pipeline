@@ -133,13 +133,35 @@ def fit(train,test,stop,publish):
         recalls=[float((pred[ty==i]==i).float().mean()) for i in range(8)]
     return dict(protocol=PROTOCOL,weights=model.state_dict(),accuracy=acc,min_recall=min(recalls),test_count=len(ty),train_count=len(y),qualified=acc>=.80 and min(recalls)>=.60)
 
+def load_backbone(publish,stop):
+    """Resolve the pinned files locally before any network access."""
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
+    from transformers import AutoModel
+    files={}
+    for name in ('config.json','model.safetensors'):
+        if stop.is_set():return None
+        publish('LOADING',current_file='Cache DINOv2 : '+name)
+        try:
+            files[name]=Path(hf_hub_download(BACKBONE,filename=name,revision=BACKBONE_REV,local_files_only=True))
+        except LocalEntryNotFoundError:
+            publish('DOWNLOAD_BACKBONE',current_file='DINOv2 : '+name)
+            files[name]=Path(hf_hub_download(BACKBONE,filename=name,revision=BACKBONE_REV,etag_timeout=10))
+    if stop.is_set():return None
+    if files['config.json'].parent!=files['model.safetensors'].parent:
+        raise ValueError('Snapshot DINOv2 incoherent')
+    publish('LOADING',current_file='DINOv2 : poids locaux vers CPU')
+    # A local directory + local_files_only prevent Hub requests even if the
+    # internet is disconnected. Never replace the pinned architecture.
+    return AutoModel.from_pretrained(str(files['config.json'].parent),local_files_only=True,trust_remote_code=False,use_safetensors=True).eval()
+
 def load_or_train(root,stop,publish):
     import torch
-    from transformers import AutoModel
     root=Path(root);root.mkdir(parents=True,exist_ok=True)
-    publish('LOADING',current_file='DINOv2')
-    backbone=AutoModel.from_pretrained(BACKBONE,revision=BACKBONE_REV,trust_remote_code=False,use_safetensors=True).eval()
+    backbone=load_backbone(publish,stop)
+    if backbone is None or stop.is_set():return None
     path=root/'orientation.pt'
+    publish('LOADING',current_file='CFV : classificateur local')
     if path.is_file():
         c=torch.load(path,map_location='cpu',weights_only=True)
         if c.get('protocol')!=PROTOCOL:raise ValueError('Incompatible CFV checkpoint')
@@ -154,8 +176,13 @@ def load_or_train(root,stop,publish):
         c=fit(train,test,stop,publish)
         if c is None:return None
         atomic(path,c)
+    publish('LOADING',current_file='CFV : initialisation du classificateur')
     model=head();model.load_state_dict(c['weights']);model.eval()
     info={k:c[k] for k in ('accuracy','min_recall','test_count','train_count','qualified')}
     def predict(images):
         with torch.no_grad():return model(features(backbone,images)).softmax(-1).tolist()
+    publish('LOADING',current_file='CFV : verification inference CPU')
+    from PIL import Image
+    check=predict([Image.new('RGB',(224,224),(127,127,127))])
+    if len(check)!=1 or len(check[0])!=8 or not all(math.isfinite(x) for x in check[0]):raise ValueError('CFV inference invalide')
     return predict,info
