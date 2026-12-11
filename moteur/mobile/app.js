@@ -209,6 +209,8 @@ function reference(r){
         const fig=node('figure'),im=node('img');im.loading='lazy';im.alt=label+' de '+r.group;im.src='/api/thumb/'+encodeURIComponent(r.id)+query;fig.append(im,node('figcaption',label));pair.append(fig)
     }
     card.append(pair,node('p',(r.author||'')+' · '+(r.license||'')+' · '+r.decision,'muted'));
+    if(r.decision_source==='cfv')card.append(node('p','Avis automatique CFV · '+(r.reason||'')+' · modifiable','muted'));
+    if(r.angle_source==='cfv')card.append(node('p','Angle estimé CFV : '+(angleOptions.find(o=>o.index===r.cfv_angle)?.label||'')+(r.split==='train'?' · utilisé en apprentissage':' · à confirmer manuellement pour la validation'),'muted'));
     if(r.source_page){const a=node('a','Source Wikimedia');a.href=r.source_page;a.target='_blank';a.rel='noopener noreferrer';card.append(a)}
     const select=node('select');select.setAttribute('aria-label','Motif de rejet');
     for(const [value,label] of reasons){const o=node('option',label);o.value=value;select.append(o)}
@@ -216,7 +218,8 @@ function reference(r){
     const angleSelect=node('select');angleSelect.setAttribute('aria-label','Angle réel de la référence');
     const unknown=node('option','Angle inconnu');unknown.value='';angleSelect.append(unknown);
     for(const opt of angleOptions){const o=node('option',opt.label);o.value=String(opt.index);angleSelect.append(o)}
-    angleSelect.value=r.angle_index===null||r.angle_index===undefined?'':String(r.angle_index);
+    const initialAngle=r.angle_index??r.cfv_angle;
+    angleSelect.value=initialAngle==null?'':String(initialAngle);
     const angleSave=node('button','Enregistrer l’angle','secondary');angleSave.disabled=r.decision==='rejected'||r.mask_review==='REJECTED';
     angleSave.onclick=()=>safe(async()=>{angleSave.disabled=true;try{const value=angleSelect.value===''?null:Number(angleSelect.value);await request('/api/angle-label',{id:r.id,angle:value});notice('Angle enregistré : prochain cycle.');if(mode==='angles')await refs();}finally{angleSave.disabled=false}});
     card.append(node('p','Angle de prise de vue · côté du véhicule','muted'),angleSelect,angleSave);
@@ -264,13 +267,15 @@ async function refs(){
         const r=await request('/api/reference-pilot');pilotPending=['NOT_STARTED','SCANNING','IMPORTING','DOWNLOADING','LOADING','CFV_FEATURES','CFV_TRAINING','ANALYSING','ERROR'].includes(r.phase);
         const phase={NOT_STARTED:'À lancer avec le moteur',SCANNING:'Lecture du corpus',IMPORTING:'Initialisation des bibliothèques',DOWNLOADING:'Téléchargement CFV',CFV_FEATURES:'Préparation des caractéristiques CFV',CFV_TRAINING:'Entraînement orientation CFV',LOADING:'Chargement du professeur en mémoire',ANALYSING:'Analyse en cours',READY:'Test terminé · aucune décision appliquée',PAUSED:'Interrompu · reprise au prochain démarrage',NO_REFERENCES:'Aucune référence admissible',ERROR:'Test indisponible'};
         $('ref-count').textContent=(phase[r.phase]||r.phase)+' · '+r.items.length+' / '+(r.total||15)+' photos'+(['DOWNLOADING','CFV_FEATURES','CFV_TRAINING','LOADING'].includes(r.phase)?' · '+r.current_file+(r.files_total?' · '+r.files_done+' / '+r.files_total:''):'')+(r.error?' · '+r.error:'');
-        $('ref-list').replaceChildren(node('p','Car Full View · huit angles horizontaux, dessus non pris en charge. Qualité : contrôle technique indépendant, pas une certification. Rien ne sera appliqué à l’apprentissage sans accord.','muted'),...(r.cfv_metrics&&typeof r.cfv_metrics.accuracy==='number'?[node('p','Test CFV sur véhicules distincts : '+fmt(r.cfv_metrics.accuracy*100)+' % · seuil '+(r.cfv_metrics.qualified?'atteint':'non atteint'),'muted')]:[]),...[...r.items,...(r.waiting||[])].map((item,i)=>pilotCard(item,r.angle_options,i)));
+        $('ref-list').replaceChildren(node('p','Car Full View · pilote historique de 15 photos. Le déploiement approuvé est visible dans les autres filtres. Huit angles horizontaux ; le dessus reste à confirmer.','muted'),...(r.cfv_metrics&&typeof r.cfv_metrics.accuracy==='number'?[node('p','Test CFV sur véhicules distincts : '+fmt(r.cfv_metrics.accuracy*100)+' % · seuil '+(r.cfv_metrics.qualified?'atteint':'non atteint'),'muted')]:[]),...[...r.items,...(r.waiting||[])].map((item,i)=>pilotCard(item,r.angle_options,i)));
         return
     }
     const r=await request('/api/reference-groups?offset='+offset+'&mode='+encodeURIComponent(mode));
     if(offset>0&&!r.items.length){offset=Math.max(0,offset-10);return refs()}
     angleOptions=r.angle_options||[];
-    $('ref-count').textContent=r.total+' dossier(s) · page '+(Math.floor(offset/10)+1);
+    const c=r.cfv||{};
+    const cfvPhase={WAITING_MODEL:'En attente du modèle',LOADING:'Chargement',SCANNING:'Vérification',ANALYSING:'Analyse',READY:'À jour',ERROR:'Erreur',STOPPED:'Arrêté',DISK_LOW:'Disque insuffisant'};
+    $('ref-count').textContent=r.total+' dossier(s) · page '+(Math.floor(offset/10)+1)+(c.phase?' · CFV : '+(cfvPhase[c.phase]||c.phase)+(typeof c.total==='number'?' · '+c.cached+'/'+c.total+' analysées':'')+(c.error?' · '+c.error:''):'');
     $('ref-list').replaceChildren(...r.items.map(groupCard));
     $('prev-page').disabled=offset===0;$('next-page').disabled=offset+10>=r.total
 }
