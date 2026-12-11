@@ -62,4 +62,7 @@ def weak_angle(row):
 
 def training_label(row):
     i=row.get('angle_index')
-    return i if valid_index(i) else weak_angle(row)
+    if valid_index(i):return i
+    if row.get('manual_angle_override'):return None
+    auto=row.get('cfv_angle')
+    return auto if row.get('split')=='train' and valid_index(auto) and auto!=20 else weak_angle(row)
