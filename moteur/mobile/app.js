@@ -275,8 +275,9 @@ async function refs(){
     angleOptions=r.angle_options||[];
     const c=r.cfv||{};
     const cfvPhase={WAITING_MODEL:'En attente du modèle',LOADING:'Chargement',SCANNING:'Vérification',ANALYSING:'Analyse',READY:'À jour',ERROR:'Erreur',STOPPED:'Arrêté',DISK_LOW:'Disque insuffisant'};
-    $('ref-count').textContent=r.total+' dossier(s) · page '+(Math.floor(offset/10)+1)+(c.phase?' · CFV : '+(cfvPhase[c.phase]||c.phase)+(typeof c.total==='number'?' · '+c.cached+'/'+c.total+' analysées':'')+(c.error?' · '+c.error:''):'');
-    $('ref-list').replaceChildren(...r.items.map(groupCard));
+    $('ref-count').textContent=r.total+' dossier(s) · page '+(Math.floor(offset/10)+1)+(c.phase?' · CFV : '+(cfvPhase[c.phase]||c.phase)+(typeof c.total==='number'?' · '+c.cached+'/'+c.total+' traitées':'')+(c.error?' · '+c.error:''):'');
+    const summary=typeof c.total==='number'?node('p','CFV : '+(c.angles||0)+' angles estimés · '+(c.accepted||0)+' avis techniques positifs · '+(c.rejected||0)+' exclusions proposées · '+(c.pending||0)+' avis incertains. Les décisions humaines restent prioritaires.','muted'):null;
+    $('ref-list').replaceChildren(...(summary?[summary]:[]),...r.items.map(groupCard));
     $('prev-page').disabled=offset===0;$('next-page').disabled=offset+10>=r.total
 }
 
