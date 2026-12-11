@@ -11,7 +11,7 @@ class CFVLoadingTests(unittest.TestCase):
     def test_cached_files_never_trigger_download(self):
         download=Mock(side_effect=lambda *a,**kw:str(Path('snapshot')/kw['filename']))
         model=Mock()
-        modules={'huggingface_hub':Mock(hf_hub_download=download),'huggingface_hub.errors':Mock(LocalEntryNotFoundError=MissingCache),'transformers':Mock(AutoModel=model)}
+        modules={'huggingface_hub':Mock(hf_hub_download=download),'huggingface_hub.errors':Mock(LocalEntryNotFoundError=MissingCache),'cs_dino_cpu':Mock(load_dino_cpu=model)}
         with patch.dict(sys.modules,modules):
             load_backbone(Mock(),threading.Event())
         self.assertEqual(download.call_count,2)
@@ -19,12 +19,11 @@ class CFVLoadingTests(unittest.TestCase):
             self.assertTrue(call.kwargs['local_files_only'])
             self.assertEqual(call.args[0],BACKBONE)
             self.assertEqual(call.kwargs['revision'],BACKBONE_REV)
-        self.assertTrue(model.from_pretrained.call_args.kwargs['local_files_only'])
-        self.assertEqual(model.from_pretrained.call_args.args[0],'snapshot')
+        model.assert_called_once_with(Path('snapshot/config.json'),Path('snapshot/model.safetensors'))
     def test_only_missing_file_downloaded(self):
         download=Mock(side_effect=['snapshot/config.json',MissingCache(),'snapshot/model.safetensors'])
         model=Mock();publish=Mock()
-        modules={'huggingface_hub':Mock(hf_hub_download=download),'huggingface_hub.errors':Mock(LocalEntryNotFoundError=MissingCache),'transformers':Mock(AutoModel=model)}
+        modules={'huggingface_hub':Mock(hf_hub_download=download),'huggingface_hub.errors':Mock(LocalEntryNotFoundError=MissingCache),'cs_dino_cpu':Mock(load_dino_cpu=model)}
         with patch.dict(sys.modules,modules):
             load_backbone(publish,threading.Event())
         self.assertEqual(download.call_count,3)
