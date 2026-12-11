@@ -264,9 +264,9 @@ async function refs(){
     const pilot=mode==='pilot';
     $('accept-all').hidden=pilot;$('prev-page').hidden=pilot;$('next-page').hidden=pilot;
     if(pilot){
-        const r=await request('/api/reference-pilot');pilotPending=['NOT_STARTED','SCANNING','IMPORTING','DOWNLOADING','LOADING','CFV_FEATURES','CFV_TRAINING','ANALYSING','ERROR'].includes(r.phase);
-        const phase={NOT_STARTED:'À lancer avec le moteur',SCANNING:'Lecture du corpus',IMPORTING:'Initialisation des bibliothèques',DOWNLOADING:'Téléchargement CFV',CFV_FEATURES:'Préparation des caractéristiques CFV',CFV_TRAINING:'Entraînement orientation CFV',LOADING:'Chargement du professeur en mémoire',ANALYSING:'Analyse en cours',READY:'Test terminé · aucune décision appliquée',PAUSED:'Interrompu · reprise au prochain démarrage',NO_REFERENCES:'Aucune référence admissible',ERROR:'Test indisponible'};
-        $('ref-count').textContent=(phase[r.phase]||r.phase)+' · '+r.items.length+' / '+(r.total||15)+' photos'+(['DOWNLOADING','CFV_FEATURES','CFV_TRAINING','LOADING'].includes(r.phase)?' · '+r.current_file+(r.files_total?' · '+r.files_done+' / '+r.files_total:''):'')+(r.error?' · '+r.error:'');
+        const r=await request('/api/reference-pilot');pilotPending=['NOT_STARTED','SCANNING','IMPORTING','DOWNLOADING','DOWNLOAD_BACKBONE','LOADING','CFV_FEATURES','CFV_TRAINING','ANALYSING','ERROR'].includes(r.phase);
+        const phase={NOT_STARTED:'À lancer avec le moteur',SCANNING:'Lecture du corpus',IMPORTING:'Initialisation des bibliothèques',DOWNLOADING:'Téléchargement CFV',DOWNLOAD_BACKBONE:'Téléchargement DINOv2',CFV_FEATURES:'Préparation des caractéristiques CFV',CFV_TRAINING:'Entraînement orientation CFV',LOADING:'Chargement du professeur en mémoire',ANALYSING:'Analyse en cours',READY:'Test terminé · aucune décision appliquée',PAUSED:'Interrompu · reprise au prochain démarrage',NO_REFERENCES:'Aucune référence admissible',ERROR:'Test indisponible'};
+        $('ref-count').textContent=(phase[r.phase]||r.phase)+' · '+r.items.length+' / '+(r.total||15)+' photos'+(['DOWNLOADING','DOWNLOAD_BACKBONE','CFV_FEATURES','CFV_TRAINING','LOADING'].includes(r.phase)?' · '+r.current_file+(r.files_total?' · '+r.files_done+' / '+r.files_total:''):'')+(r.error?' · '+r.error:'');
         $('ref-list').replaceChildren(node('p','Car Full View · pilote historique de 15 photos. Le déploiement approuvé est visible dans les autres filtres. Huit angles horizontaux ; le dessus reste à confirmer.','muted'),...(r.cfv_metrics&&typeof r.cfv_metrics.accuracy==='number'?[node('p','Test CFV sur véhicules distincts : '+fmt(r.cfv_metrics.accuracy*100)+' % · seuil '+(r.cfv_metrics.qualified?'atteint':'non atteint'),'muted')]:[]),...[...r.items,...(r.waiting||[])].map((item,i)=>pilotCard(item,r.angle_options,i)));
         return
     }
@@ -274,8 +274,8 @@ async function refs(){
     if(offset>0&&!r.items.length){offset=Math.max(0,offset-10);return refs()}
     angleOptions=r.angle_options||[];
     const c=r.cfv||{};
-    const cfvPhase={WAITING_MODEL:'En attente du modèle',LOADING:'Chargement',SCANNING:'Vérification',ANALYSING:'Analyse',READY:'À jour',ERROR:'Erreur',STOPPED:'Arrêté',DISK_LOW:'Disque insuffisant'};
-    $('ref-count').textContent=r.total+' dossier(s) · page '+(Math.floor(offset/10)+1)+(c.phase?' · CFV : '+(cfvPhase[c.phase]||c.phase)+(typeof c.total==='number'?' · '+c.cached+'/'+c.total+' traitées':'')+(c.error?' · '+c.error:''):'');
+    const cfvPhase={WAITING_MODEL:'En attente du modèle',DOWNLOAD_BACKBONE:'Téléchargement DINOv2',LOADING:'Chargement',SCANNING:'Vérification',ANALYSING:'Analyse',READY:'À jour',ERROR:'Erreur',STOPPED:'Arrêté',DISK_LOW:'Disque insuffisant'};
+    $('ref-count').textContent=r.total+' dossier(s) · page '+(Math.floor(offset/10)+1)+(c.phase?' · CFV : '+(cfvPhase[c.phase]||c.phase)+(typeof c.total==='number'?' · '+c.cached+'/'+c.total+' traitées':'')+(c.current_file&&['LOADING','DOWNLOAD_BACKBONE','SCANNING'].includes(c.phase)?' · '+c.current_file:'')+(c.error?' · '+c.error:''):'');
     const summary=typeof c.total==='number'?node('p','CFV : '+(c.angles||0)+' angles estimés · '+(c.accepted||0)+' avis techniques positifs · '+(c.rejected||0)+' exclusions proposées · '+(c.pending||0)+' avis incertains. Les décisions humaines restent prioritaires.','muted'):null;
     $('ref-list').replaceChildren(...(summary?[summary]:[]),...r.items.map(groupCard));
     $('prev-page').disabled=offset===0;$('next-page').disabled=offset+10>=r.total
