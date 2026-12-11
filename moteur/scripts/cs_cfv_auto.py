@@ -1,5 +1,5 @@
 """Automatic CFV suggestions, separate from human labels and validation truth."""
-import json,os,sys,time,threading,math
+import json,os,sys,time,threading,re
 from pathlib import Path
 from cs_angle_labels import ID,HASH
 from cs_cfv_orientation import PROTOCOL,ANGLES,propose,quality_check,load_or_train
@@ -28,8 +28,9 @@ def read_prediction(root,row):
     return d
 
 def human_record(root,row):
-    if not valid_row(row):return {}
-    d=read_json(Path(root)/(row['id']+'.json'))
+    ident=row.get('id');sha=row.get('sha256')
+    if not isinstance(ident,str) or not ID.fullmatch(ident) or not isinstance(sha,str) or not HASH.fullmatch(sha):return {}
+    d=read_json(Path(root)/(ident+'.json'))
     return d if d.get('id')==row['id'] and d.get('sha256')==row['sha256'] else {}
 
 def effective(row,root):
@@ -59,6 +60,8 @@ def attach(rows,root):
 def record(row,result,qualified):
     d=dict(result)
     if not qualified:d['angle']=None
+    if re.search(r'\b(top view|overhead view|bird.s.eye view|vue du dessus|vue de dessus|draufsicht)\b',str(row.get('title','')),re.I):
+        d.update(angle=None,decision='pending',reason='top_not_supported')
     # Positive quality means existing acquisition checks + local technical
     # checks + a retained orientation, not certified absence of obstruction.
     if d.get('decision')=='pending' and d.get('reason')=='basic_quality_pass' and d.get('angle') in ANGLES:
