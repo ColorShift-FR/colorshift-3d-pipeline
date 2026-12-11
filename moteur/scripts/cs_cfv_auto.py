@@ -114,8 +114,15 @@ def run():
             if shutil.disk_usage(AUTO).free<MIN_FREE:publish('DISK_LOW');stop.wait(60);continue
             # The original eligibility checks preserve licences, exclusions and hashes.
             rows=[r for r in valid_records(read_state()) if valid_row(r)]
-            pending=[r for r in rows if not read_prediction(AUTO,r)]
-            counts=dict(total=len(rows),cached=len(rows)-len(pending))
+            pending=[];counts=dict(total=len(rows),cached=0,angles=0,accepted=0,rejected=0,pending=0)
+            def counted(d):
+                counts['cached']+=1
+                counts['angles']+=int(d.get('angle') is not None)
+                counts[d['decision']]+=1
+            for r in rows:
+                d=read_prediction(AUTO,r)
+                if d:counted(d)
+                else:pending.append(r)
             publish('ANALYSING' if pending else 'READY',**counts)
             if not pending:stop.wait(30);continue
             # Bound scan work, keep every completed prediction across restarts.
@@ -127,12 +134,12 @@ def run():
                         rgba=im.convert('RGBA');bg=Image.new('RGBA',rgba.size,(127,127,127,255));bg.alpha_composite(rgba);cut=bg.convert('RGB')
                     original.thumbnail((1024,1024));cut.thumbnail((1024,1024))
                     result=propose(*predict([original,cut,ImageOps.mirror(cut)]),quality_check(row,rgba),metrics['qualified'])
-                    save(AUTO/(row['id']+'.json'),record(row,result,metrics['qualified']))
-                    counts['cached']+=1
+                    d=record(row,result,metrics['qualified'])
+                    save(AUTO/(row['id']+'.json'),d);counted(d)
                 except (OSError,ValueError,RuntimeError) as exc:
                     # An analysis failure is not a rejection of the photo.
-                    save(AUTO/(row['id']+'.json'),record(row,dict(decision='pending',reason='analysis_error',angle=None),False))
-                    counts['cached']+=1
+                    d=record(row,dict(decision='pending',reason='analysis_error',angle=None),False)
+                    save(AUTO/(row['id']+'.json'),d);counted(d)
                     print('CFV reference non analysee : '+type(exc).__name__,flush=True)
                 publish('ANALYSING',**counts)
             stop.wait(1)
