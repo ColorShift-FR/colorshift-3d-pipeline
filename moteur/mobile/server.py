@@ -19,6 +19,7 @@ ASSETS=Path(__file__).resolve().parent
 sys.path.insert(0,str(ENGINE/'scripts'))
 from cs_angle_labels import options as angle_options,read_label,valid_index
 from cs_reference_pilot import read_pilot, LIMIT as PILOT_LIMIT
+from cs_cfv_auto import effective as cfv_effective,read_json as cfv_json
 ID=re.compile(r'commons-[1-9][0-9]{0,20}\Z')
 HEX=re.compile(r'[a-f0-9]{64}\Z')
 REASONS={'incomplete','wrong_model','bad_mask','blurry','multiple_vehicles','other'}
@@ -129,8 +130,11 @@ class Store:
         rows=[]
         for ident,r in reversed(list(self.records().items())):
             review=self.decision(ident)
-            decision=review.get('decision','pending')
+            info=cfv_effective(r,self.local/'mobile')
+            decision=info['decision']
             label=read_label(self.angle_labels,r)
+            auto_angle=info['auto_angle']
+            if r.get('split')=='train' and label is None:label=auto_angle
             if mode=='angles':
                 if decision=='rejected' or r.get('mask_review')=='REJECTED' or label is not None:continue
             elif mode!='all' and decision!=mode:continue
@@ -139,7 +143,8 @@ class Store:
                 author=r.get('author',''),license=r.get('license',''),provider=r.get('provider',''),
                 source_page=r.get('source_page','') if str(r.get('source_page','')).startswith('https://commons.wikimedia.org/') else '',
                 resolution=q.get('target_resolution',256),split=r.get('split',''),
-                mask_review=r.get('mask_review',''),decision=decision,reason=review.get('reason',''),angle_index=label))
+                mask_review=r.get('mask_review',''),decision=decision,reason=review.get('reason',info['auto'].get('reason','')),angle_index=label,
+                cfv_angle=auto_angle,angle_source='human' if read_label(self.angle_labels,r) is not None else 'cfv' if auto_angle is not None else 'unknown',decision_source=info['decision_source']))
         return dict(total=len(rows),items=rows[offset:offset+limit],offset=offset)
     def accept_pending(self,group=None):
         if group is not None and (not isinstance(group,str) or not group or len(group)>250):
@@ -148,7 +153,7 @@ class Store:
         count=0
         for ident,r in rows.items():
             if group is not None and r.get('group')!=group:continue
-            if self.decision(ident).get('decision','pending')!='pending':continue
+            if cfv_effective(r,self.local/'mobile')['decision']!='pending':continue
             self.review(ident,'accepted','')
             count+=1
         return {'accepted':count}
@@ -165,7 +170,7 @@ class Store:
                 pending=sum(r['decision']=='pending' for r in items)
             elif mode!='all' and not any(r['decision']==mode for r in items):continue
             result.append(dict(group=group,total=len(items),pending=pending,items=items))
-        return dict(total=len(result),items=result[offset:offset+limit],offset=offset,angle_options=angle_options())
+        return dict(total=len(result),items=result[offset:offset+limit],offset=offset,angle_options=angle_options(),cfv=cfv_json(self.local/'mobile'/'cfv-auto'/'status.json'))
     def thumbnail(self,ident,original=False):
         if not ID.fullmatch(ident):return None
         r=self.records().get(ident)
