@@ -137,7 +137,7 @@ def load_backbone(publish,stop):
     """Resolve the pinned files locally before any network access."""
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import LocalEntryNotFoundError
-    from transformers import AutoModel
+    from cs_dino_cpu import load_dino_cpu
     files={}
     for name in ('config.json','model.safetensors'):
         if stop.is_set():return None
@@ -151,9 +151,8 @@ def load_backbone(publish,stop):
     if files['config.json'].parent!=files['model.safetensors'].parent:
         raise ValueError('Snapshot DINOv2 incoherent')
     publish('LOADING',current_file='DINOv2 : poids locaux vers CPU')
-    # A local directory + local_files_only prevent Hub requests even if the
-    # internet is disconnected. Never replace the pinned architecture.
-    return AutoModel.from_pretrained(str(files['config.json'].parent),local_files_only=True,trust_remote_code=False,use_safetensors=True).eval()
+    # Direct safetensors inference avoids the heavy Transformers import chain.
+    return load_dino_cpu(files['config.json'],files['model.safetensors'])
 
 def load_or_train(root,stop,publish):
     import torch
