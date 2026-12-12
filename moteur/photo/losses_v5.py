@@ -249,7 +249,9 @@ def photographic_components(pred,target):
 
 def photographic_loss(pred,target):
     sharp,structure,deficit=photographic_components(pred,target)
-    return 2*detail_fidelity(pred,target)+2*sharp+1.5*structure+.75*deficit
+    # Stronger target-relative texture supervision, without changing the decoder
+    # or rewarding arbitrary sharpening/noise. Geometry and RGB losses remain.
+    return 3*detail_fidelity(pred,target)+2.5*sharp+1.5*structure+1.25*deficit
 
 def paired_view_structure(pred,target):
     """Match changes between calibrated views, never require different views
