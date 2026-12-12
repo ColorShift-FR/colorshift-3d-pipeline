@@ -427,6 +427,8 @@ def main():
                 dest.parent.mkdir(parents=True,exist_ok=True);tmp=dest.with_suffix('.tmp');shutil.copyfile(source,tmp);tmp.replace(dest)
     model,cycle=load_photo(WEIGHTS/'working.pt',ds,device,resume_state=resume_state,expert=True)
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4);run=0
+    accepted_count=rejected_count=consecutive_rejections=0
+    dashboard(force=True,reset=True,status='RUNNING',phase='STARTUP',cycle=cycle,accepted=0,rejected=0,consecutive_rejections=0,decision='PENDING')
     teacher_updates=resume_state.pop('teacher_updates',0)
     if restore_optim(model,opt,resume_state.pop('optimizer',None),allow_expansion=True):
         print(f'Etat optimiseur Photo restaure (cycle {cycle}).',flush=True)
@@ -443,7 +445,7 @@ def main():
                 return 130
             if shutil.disk_usage(WEIGHTS).free<MIN_FREE:dashboard(force=True,status='DISK_LOW',phase='FINISHED');return 2
             dashboard(sync=False,status='RUNNING',phase='CORPUS',cycle=cycle+1,batch=0,batches=0,wait_seconds=0,
-                      collection_candidates_done=0,collection_candidates_total=0,collection_accepted=0)
+                      collection_candidates_done=0,collection_candidates_total=0,collection_accepted=0,decision='PENDING')
             # Read only fully committed reference records. The CPU collector owns all writes.
             active_collection=collector.ensure()
             # Windows may briefly lock a file during the collector's atomic replacement.
@@ -588,7 +590,13 @@ def main():
             checkpoint(WEIGHTS/'working.pt',model,ds,cycle,metrics,optim=opt)
             accepted=previous is None or (ready(metrics) and not ready(previous)) or (ready(metrics)==ready(previous) and objective(metrics)<objective(previous))
             if accepted:checkpoint(best_path,model,ds,cycle,metrics)
-            elif best_path.is_file() and not cached:
+            accepted_count+=int(accepted)
+            rejected_count+=int(not accepted)
+            consecutive_rejections=0 if accepted else consecutive_rejections+1
+            with (WEIGHTS/'quality-history.jsonl').open('a',encoding='utf-8') as history:
+                history.write(json.dumps(dict(cycle=cycle,accepted=accepted,candidate=metrics,retained=metrics if accepted else previous),default=str)+'\n')
+            dashboard(sync=False,accepted=accepted_count,rejected=rejected_count,consecutive_rejections=consecutive_rejections,decision='ACCEPTED' if accepted else 'REJECTED')
+            if not accepted and best_path.is_file() and not cached:
                 best,old_cycle=load_photo(best_path,ds,device,expert=True)
                 checkpoint(best_path,best,ds,old_cycle,previous);del best
             if best_path.is_file():
