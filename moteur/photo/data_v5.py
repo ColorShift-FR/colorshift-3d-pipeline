@@ -78,7 +78,13 @@ def exercises(rows,split,seed,limit=24,allow_self=False):
     for r in rows:
         if r['split']==split:by[r['group']].append(r)
     rng=random.Random(seed);groups=list(by);rng.shuffle(groups);out=[]
-    groups.sort(key=lambda g:max(r.get('weak_mask_quality',{}).get('target_resolution',256) for r in by[g]),reverse=True)
+    if split=='train':
+        # Rotate eligible multi-view groups across cycles instead of always
+        # selecting the same highest-resolution groups. Keep quality weighting.
+        groups.sort(key=lambda g:-math.log(max(1e-12,rng.random()))/
+                    max(quality_weight(r) for r in by[g]))
+    else:
+        groups.sort(key=lambda g:max(r.get('weak_mask_quality',{}).get('target_resolution',256) for r in by[g]),reverse=True)
     ordered=preferred_order(groups,lambda g:g)
     ordered.sort(key=lambda g:any(known(r) for r in by[g]),reverse=True)
     for group in ordered:
